@@ -78,7 +78,7 @@ position_allowance: SALARY[r[0]]? SALARY[r[0]].position: (r[2] === "subadmin"? 1
 deemed_overtime: SALARY[r[0]]? SALARY[r[0]].deemed: 0, // みなし残業
 transport_allowance: SALARY[r[0]]? SALARY[r[0]].transport: 0, // 交通費
 drink_back: SALARY[r[0]]? SALARY[r[0]].drink: 0, // ドリンクバック（月次入力のサンプル値）
-other_allowances: [], social_insurance_enrolled: r[2]!== "staff",
+other_allowances: [], social_insurance_enrolled: r[2]!== "staff", employment_insurance_enrolled: r[2]!== "staff",
 dependents: 0, resident_tax: 0, advance_payment: 0,
 shop_name: "辛麺屋 物語 中町本店", active: true, sort_order: i + 1
 }));
@@ -1626,7 +1626,7 @@ health = Math.round(gross * PR.healthInsuranceRate);
 pension = Math.round(gross * PR.pensionRate);
 child = Math.round(gross * PR.childSupportRate);
 }
-const emp = Math.round(gross * PR.employmentInsuranceRate);
+const emp = staff.employment_insurance_enrolled? Math.round(gross * PR.employmentInsuranceRate): 0;
 const tax = estimateIncomeTax(gross, health + pension + child + emp, staff.dependents || 0);
 const deductions = [
 { label: "健康保険料", amount: health},
@@ -1697,7 +1697,7 @@ const gross = basePay + nightPay + otPremium
 const health = siEnrolled? Math.round(gross * PR.healthInsuranceRate): 0;
 const pension = siEnrolled? Math.round(gross * PR.pensionRate): 0;
 const child = siEnrolled? Math.round(gross * PR.childSupportRate): 0;
-const emp = Math.round(gross * PR.employmentInsuranceRate);
+const emp = staff.employment_insurance_enrolled? Math.round(gross * PR.employmentInsuranceRate): 0;
 const tax = estimateIncomeTax(gross, health + pension + child + emp, staff.dependents || 0);
 const ded = health + pension + child + emp + tax
 + (staff.advance_payment || 0) + (staff.resident_tax || 0);
