@@ -429,7 +429,7 @@ health = Math.round(gross * PR.healthInsuranceRate);
 pension = Math.round(gross * PR.pensionRate);
 child = Math.round(gross * PR.childSupportRate);
 }
-const emp = Math.round(gross * PR.employmentInsuranceRate);
+const emp = staff.employment_insurance_enrolled? Math.round(gross * PR.employmentInsuranceRate): 0;
 const tax = estimateIncomeTax(gross, health + pension + child + emp, staff.dependents || 0);
 const deductions = [
 { label: "健康保険料", amount: health},
@@ -1635,6 +1635,7 @@ ${num("set-drink", "ドリンクバック（円）", s.drink_back)}
 <button type="button" class="btn-mini" id="set-other-add">手当を追加</button></div>
 <h3 class="form-h">税金・保険</h3>
 ${chk("set-si", "社会保険に加入（健康保険・厚生年金・子育て支援金を計算）", !!(s.social_insurance != null? s.social_insurance: s.social_insurance_enrolled))}
+${chk("set-ei", "雇用保険に加入（雇用保険料を計算）", !!s.employment_insurance_enrolled)}
 ${num("set-dep", "扶養人数", s.dependents)}
 ${num("set-restax", "住民税（月額・円）", s.resident_tax)}
 ${num("set-adv", "前払金（円）", s.advance_payment)}
@@ -1671,6 +1672,7 @@ const amo = Number(rowEl.querySelector("[data-soa]").value);
 if (lab && Number.isFinite(amo)) othersArr.push({ label: lab, amount: Math.round(amo) });
 });
 const si = $("set-si").checked;
+const ei = $("set-ei").checked;
 const fields = {
 gender: $("set-gender").value || null,
 birth_date: $("set-birth").value || null,
@@ -1699,6 +1701,7 @@ drink_back: v0("set-drink"),
 other_allowances: othersArr,
 social_insurance: si,
 social_insurance_enrolled: si,
+employment_insurance_enrolled: ei,
 dependents: v0("set-dep"),
 resident_tax: v0("set-restax"),
 advance_payment: v0("set-adv")
@@ -1780,6 +1783,7 @@ $("manual-form").innerHTML = `
 <button type="button" class="btn-mini" id="man-ded-add">控除項目を追加</button>
 <h3 class="form-h">控除の自動計算</h3>
 <label class="chk-row"><input type="checkbox" id="man-si" ${row && row.ded && row.ded["健康保険料"]? "checked": ""}> 社会保険に加入している</label>
+<label class="chk-row"><input type="checkbox" id="man-ei" ${row && row.ded && row.ded["雇用保険料"]? "checked": ""}> 雇用保険に加入している</label>
 <div class="field"><label for="man-dep">扶養人数</label><input id="man-dep" type="number" inputmode="numeric" min="0" step="1" value="0"></div>
 <button type="button" class="btn-share" id="man-autoded" style="width:100%">控除を自動計算して控除項目に入れる</button>
 <p class="hint" style="margin-top:8px">支給合計から、雇用保険・社会保険・所得税を概算で計算します（住民税・前払金はスタッフ設定の登録値）。計算後はそのまま数字を直せます。氏名がスタッフと一致すると、扶養人数・社会保険・住民税・前払金を設定から自動で入れます。</p>
@@ -1820,6 +1824,7 @@ const nm = $("man-name").value.replace(/\s/g, "");
 manStaff = (allStaff || []).find((x) => x.name.replace(/\s/g, "") === nm) || null;
 if (manStaff) {
 $("man-si").checked = !!(manStaff.social_insurance != null? manStaff.social_insurance: manStaff.social_insurance_enrolled);
+$("man-ei").checked = !!manStaff.employment_insurance_enrolled;
 $("man-dep").value = manStaff.dependents || 0;
 toast(`${manStaff.name}さんの設定を読み込みました`);
 }
@@ -1829,15 +1834,17 @@ const pay = collect("man-pay-rows");
 const gross = Object.values(pay).reduce((a, b) => a + b, 0);
 if (gross <= 0) { toast("先に支給項目を入れてね"); return; }
 const si = $("man-si").checked;
+const ei = $("man-ei").checked;
 const dep = Math.max(0, Math.round(Number($("man-dep").value) || 0));
-const emp = Math.round(gross * PR.employmentInsuranceRate);
+const emp = ei? Math.round(gross * PR.employmentInsuranceRate): 0;
 const health = si? Math.round(gross * PR.healthInsuranceRate): 0;
 const pension = si? Math.round(gross * PR.pensionRate): 0;
 const child = si? Math.round(gross * PR.childSupportRate): 0;
 const tax = estimateIncomeTax(gross, health + pension + child + emp, dep);
 const rows = [];
 if (si) { rows.push(["健康保険料", health], ["厚生年金", pension], ["子ども・子育て支援金", child]); }
-rows.push(["雇用保険料", emp], ["所得税", tax]);
+if (ei) { rows.push(["雇用保険料", emp]); }
+rows.push(["所得税", tax]);
 if (manStaff && manStaff.resident_tax > 0) rows.push(["住民税", manStaff.resident_tax]);
 if (manStaff && manStaff.advance_payment > 0) rows.push(["前払金", manStaff.advance_payment]);
 $("man-ded-rows").innerHTML = rows.map(([k, v]) => manItemRow(k, v)).join("");
