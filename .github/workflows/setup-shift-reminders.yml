@@ -183,15 +183,19 @@ jobs:
             const d = new Date(isoDate + "T00:00:00+09:00");
             return `${d.getMonth() + 1}月${d.getDate()}日（${DOW[d.getDay()]}）`;
           }
+
           EOF_NOTIFY_TS
           cat > supabase/functions/shift-reminders/index.ts <<'EOF_SHIFT_TS'
           // ============================================================
           // 出勤日の前日夜と当日朝に、確定シフトのあるスタッフへ通知する
           // 起動経路: pg_cron →
           // 前日20:00 JST: public.karamenya_run_shift_eve_reminders()
-          // 当日 8:00 JST: public.karamenya_run_shift_morning_reminders()
+          // 当日 8:05 JST: public.karamenya_run_shift_morning_reminders()
           // が net.http_post で invoke する。body = { mode, date}
           // mode: 'eve'（前日）| 'morning'（当日）, date: 'YYYY-MM-DD'（JST）
+          // 朝の占い: Sigastra の今日の運勢（日本語）を当日に取得し、
+          // スタッフの生年月日から星座を判定して仕事運と一言を載せる。
+          // 生年月日が未登録、または取得に失敗した場合は占いを付けない。
           // テスト用: body に test_staff_id を付けると、そのスタッフにだけ
           // タイトルへを付けて送る。
           // 認証: x-webhook-secret ヘッダー必須（isAuthorized で検証）。
@@ -227,12 +231,6 @@ jobs:
           "しんどい時ほど仲間を頼って、頼られよう",
           ];
 
-          const LUCKY_ITEMS = [
-          "赤いタオル", "温かい緑茶", "お気に入りの靴下", "黒いボールペン",
-          "ハンカチ", "リップクリーム", "エプロン", "腕時計",
-          "青いマスク", "新しい爪切り", "ポケットティッシュ", "深呼吸3回",
-          ];
-
           function hashStr(s: string): number {
           let h = 2166136261;
           for (let i = 0; i < s.length; i++) {
@@ -242,10 +240,54 @@ jobs:
           return Math.abs(h);
           }
 
-          function fortuneFor(seed: number): { rank: string; item: string} {
-          const r = seed % 100;
-          const rank = r < 15? "大吉": r < 40? "中吉": r < 70? "吉": r < 90? "小吉": "末吉";
-          return { rank, item: LUCKY_ITEMS[Math.floor(seed / 100) % LUCKY_ITEMS.length]};
+          // 生年月日（YYYY-MM-DD）→ 星座キー（Sigastra の sign 表記）
+          const SIGNS: { key: string; ja: string; from: [number, number]}[] = [
+          { key: "Capricorn", ja: "山羊座", from: [12, 22]},
+          { key: "Aquarius", ja: "水瓶座", from: [1, 20]},
+          { key: "Pisces", ja: "魚座", from: [2, 19]},
+          { key: "Aries", ja: "牡羊座", from: [3, 21]},
+          { key: "Taurus", ja: "牡牛座", from: [4, 20]},
+          { key: "Gemini", ja: "双子座", from: [5, 21]},
+          { key: "Cancer", ja: "蟹座", from: [6, 22]},
+          { key: "Leo", ja: "獅子座", from: [7, 23]},
+          { key: "Virgo", ja: "乙女座", from: [8, 23]},
+          { key: "Libra", ja: "天秤座", from: [9, 23]},
+          { key: "Scorpio", ja: "蠍座", from: [10, 24]},
+          { key: "Sagittarius", ja: "射手座", from: [11, 23]},
+          ];
+          function signOf(birthDate: string): { key: string; ja: string} | null {
+          const m = birthDate.match(/^\d{4}-(\d{2})-(\d{2})$/);
+          if (!m) return null;
+          const md = [parseInt(m[1]), parseInt(m[2])];
+          let found = SIGNS[0]; // 1/1–1/19 は山羊座（12/22開始）
+          for (const s of SIGNS) {
+          if (md[0] > s.from[0] || (md[0] === s.from[0] && md[1] >= s.from[1])) found = s;
+          }
+          return found;
+          }
+
+          interface Fortune { stars: string; line: string}
+          // Sigastra の今日の運勢を全星座ぶん取得（朝の分だけ使う）。失敗時は null。
+          async function fetchFortunes(): Promise<Map<string, Fortune> | null> {
+          try {
+          const res = await fetch("https://sigastra.com/api/v1/daily?lang=ja", {
+          headers: { "Referer": "https://hk-group0901.github.io/staff/"},
+          });
+          if (!res.ok) return null;
+          const data = await res.json();
+          const map = new Map<string, Fortune>();
+          for (const item of data?.items?? []) {
+          const work = item?.data?.work;
+          const line = item?.data?.workLine;
+          if (typeof item?.sign === "string" && typeof work === "number" && typeof line === "string") {
+          const w = Math.max(1, Math.min(5, work));
+          map.set(item.sign, { stars: "★".repeat(w) + "☆".repeat(5 - w), line});
+          }
+          }
+          return map.size? map: null;
+          } catch {
+          return null;
+          }
           }
 
           interface ShiftRow {
@@ -279,6 +321,19 @@ jobs:
           byStaff.get(s.staff_id)!.push(s);
           }
 
+          // 朝だけ: 占いと生年月日を用意
+          let fortunes: Map<string, Fortune> | null = null;
+          const birthById = new Map<string, string>();
+          if (mode === "morning" && byStaff.size) {
+          fortunes = await fetchFortunes();
+          const ids = [...byStaff.keys()];
+          const { data: staffRows} = await sb
+          .from("staff").select("id, birth_date").in("id", ids);
+          for (const r of staffRows?? []) {
+          if (r.birth_date) birthById.set(r.id, r.birth_date as string);
+          }
+          }
+
           let sent = 0;
           for (const [staffId, rows] of byStaff) {
           const bandsText = rows.map((r) => {
@@ -296,12 +351,16 @@ jobs:
           `今日の一言：「${quote}」\n` +
           `しっかり休んで、明日に備えてね。`;
           } else {
-          const f = fortuneFor(seed >> 3);
           title = "おはようございます！";
           text = `本日はよろしくお願いします。\n` +
-          `今日 ${dateText} は ${bandsText} の出勤です。\n` +
-          `今日の占い：運勢は${f.rank}！ラッキーアイテムは「${f.item}」。\n` +
-          `今日の一言：「${quote}」`;
+          `今日 ${dateText} は ${bandsText} の出勤です。\n`;
+          const bd = birthById.get(staffId);
+          const sign = bd? signOf(bd): null;
+          const f = sign && fortunes? fortunes.get(sign.key): null;
+          if (sign && f) {
+          text += `今日の${sign.ja}占い：仕事運${f.stars}。${f.line}\n`;
+          }
+          text += `今日の一言：「${quote}」`;
           }
           if (testStaffId) title = `${title}`;
 
@@ -315,6 +374,7 @@ jobs:
 
           return jsonResponse({ ok: true, mode, date, sent});
           });
+
           EOF_SHIFT_TS
       - name: Deploy shift-reminders function
         env:
@@ -327,7 +387,6 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
           python3 - <<'PYEOF'
-
           import os, json, re, urllib.request, urllib.error
           TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
           REF = "wdbkdwhtocbdaufxufqs"
@@ -339,7 +398,7 @@ jobs:
                   method="POST")
               try:
                   with urllib.request.urlopen(req, timeout=120) as r:
-            return r.read().decode()
+                      return r.read().decode()
               except urllib.error.HTTPError as e:
                   raise SystemExit(f"SQL failed at {label}: HTTP {e.code} {e.read().decode()[:300]}")
 
@@ -356,7 +415,15 @@ jobs:
           """, "type constraint")
           print("type constraint updated")
 
-          # 2) 既存の締切リマインド関数定義から WEBHOOK_SECRET を取り出す（値は表示しない）
+          # 2) 神坂さんの生年月日を登録（本人の公表情報 1992-05-12、占いの星座判定用）
+          out = run_sql("""
+          update public.staff set birth_date = '1992-05-12'
+          where id = '07441b8e-ac94-4b78-9361-b015399f458e' and birth_date is null
+          returning name, birth_date;
+          """, "kamisaka birth_date")
+          print("kamisaka birth_date:", out[:200])
+
+          # 3) 既存の締切リマインド関数定義から WEBHOOK_SECRET を取り出す（値は表示しない）
           defs = run_sql("""
           select pg_get_functiondef(oid) as def from pg_proc
           where proname = 'karamenya_run_deadline_reminders';
@@ -367,38 +434,38 @@ jobs:
           secret = m.group(1)
           print("webhook secret extracted (value hidden)")
 
-          # 3) 実行用 SQL 関数（前日分・当日分）
+          # 4) 実行用 SQL 関数（前日分・当日分）
           base = f"https://{REF}.supabase.co/functions/v1/shift-reminders"
           for name, mode, expr in [
               ("karamenya_run_shift_eve_reminders", "eve", "((now() AT TIME ZONE 'Asia/Tokyo') + interval '1 day')::date"),
               ("karamenya_run_shift_morning_reminders", "morning", "((now() AT TIME ZONE 'Asia/Tokyo'))::date"),
           ]:
-              fn = """
-          CREATE OR REPLACE FUNCTION public.%NAME%()
-          RETURNS void
-          LANGUAGE plpgsql
-          SECURITY DEFINER
-          SET search_path = ''
-          AS $fn$
-          DECLARE
-            target date := %EXPR%;
-            req_id bigint;
-          BEGIN
-            SELECT net.http_post(
-              url := '%URL%',
-              body := jsonb_build_object('mode', '%MODE%', 'date', target::text),
-              headers := jsonb_build_object(
-                'Content-Type', 'application/json',
-                'x-webhook-secret', '%SECRET%'),
-              timeout_milliseconds := 10000
-            ) INTO req_id;
-          END;
-          $fn$;
-          """.replace("%NAME%", name).replace("%EXPR%", expr).replace("%URL%", base).replace("%MODE%", mode).replace("%SECRET%", secret)
-              run_sql(fn, f"runner {name}")
+              fn = (
+                  "CREATE OR REPLACE FUNCTION public." + name + "()\n"
+                  "RETURNS void\n"
+                  "LANGUAGE plpgsql\n"
+                  "SECURITY DEFINER\n"
+                  "SET search_path = ''\n"
+                  "AS $fn$\n"
+                  "DECLARE\n"
+                  "  target date := " + expr + ";\n"
+                  "  req_id bigint;\n"
+                  "BEGIN\n"
+                  "  SELECT net.http_post(\n"
+                  "    url := '" + base + "',\n"
+                  "    body := jsonb_build_object('mode', '" + mode + "', 'date', target::text),\n"
+                  "    headers := jsonb_build_object(\n"
+                  "      'Content-Type', 'application/json',\n"
+                  "      'x-webhook-secret', '" + secret + "'),\n"
+                  "    timeout_milliseconds := 10000\n"
+                  "  ) INTO req_id;\n"
+                  "END;\n"
+                  "$fn$;\n"
+              )
+              run_sql(fn, "runner " + name)
               print("runner ready:", name)
 
-          # 4) pg_cron 登録（前日20:00 JST = 11:00 UTC / 当日8:00 JST = 23:00 UTC）
+          # 5) pg_cron 登録（前日20:00 JST = 11:00 UTC / 当日8:05 JST = 23:05 UTC）
           run_sql("""
           select cron.unschedule(jobname) from cron.job
           where jobname in ('shift-eve-reminders', 'shift-morning-reminders');
@@ -406,7 +473,7 @@ jobs:
           run_sql("""
           select cron.schedule('shift-eve-reminders', '0 11 * * *',
             $$SELECT public.karamenya_run_shift_eve_reminders();$$);
-          select cron.schedule('shift-morning-reminders', '0 23 * * *',
+          select cron.schedule('shift-morning-reminders', '5 23 * * *',
             $$SELECT public.karamenya_run_shift_morning_reminders();$$);
           """, "cron schedule")
           out = run_sql("""
@@ -416,7 +483,6 @@ jobs:
           """, "verify cron")
           print("cron jobs now:", out)
           print("SHIFT_REMINDERS_SETUP_DONE")
-
           PYEOF
       - name: Verify deployed functions
         env:
