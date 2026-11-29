@@ -319,22 +319,31 @@ total += overlapMin(s, e, w1s, w1e);
 });
 return total;
 }
-// 所得税の概算（年収ベースの限界税率計算を月割りした簡易式）
-// ★国税庁の月額表とは数百円ずれる場合があります。年末調整で精算される前提の概算です。
+// 所得税の計算（国税庁「電算機計算の特例」・月額・甲欄に準拠）
+// 社会保険料等を控除した月額を年額換算し、給与所得控除・基礎控除・
+// 扶養控除を差し引いて税率を適用、12で割って復興特別所得税を加算する。
+// 課税所得が0以下なら所得税は0（＝かからない金額では引かない）。
+// ★給料ソフトの月額表とは数百円ずれる場合があります。年末調整で精算される前提です。
 function estimateIncomeTax(gross, socialAndEmp, dependents) {
-const base = Math.max(0, gross - socialAndEmp - 48000 - dependents * 31667);
-const annual = base * 12;
+const S = Math.max(0, gross - socialAndEmp);
+const A = S * 12;
+let C;
+if (A <= 1625000) C = 550000;
+else if (A <= 1800000) C = A * 0.4 - 100000;
+else if (A <= 3600000) C = A * 0.3 + 80000;
+else if (A <= 6600000) C = A * 0.2 + 440000;
+else if (A <= 8500000) C = A * 0.1 + 1100000;
+else C = 1950000;
+let T = A - C - 480000 - 380000 * (dependents || 0);
+if (T <= 0) return 0;
+T = Math.floor(T / 1000) * 1000;
 const brackets = [
-[1950000, 0.05], [3300000, 0.10], [6950000, 0.20], [9000000, 0.23],
-[18000000, 0.33], [40000000, 0.40], [Infinity, 0.45]
+[1950000, 0.05, 0], [3300000, 0.10, 97500], [6950000, 0.20, 427500],
+[9000000, 0.23, 636000], [18000000, 0.33, 1536000], [40000000, 0.40, 2796000],
+[Infinity, 0.45, 4796000]
 ];
-let tax = 0, prev = 0;
-for (const [limit, rate] of brackets) {
-if (annual <= prev) break;
-tax += (Math.min(annual, limit) - prev) * rate;
-prev = limit;
-}
-return Math.floor((tax * 1.021) / 12); // 復興特別所得税2.1%
+const b = brackets.find(([lim]) => T <= lim);
+return Math.floor((T * b[1] - b[2]) * 1.021 / 12);
 }
 async function computePayroll(staff, y, m) {
 const records = await DB.myAttendanceMonth(staff.id, y, m);
@@ -430,7 +439,7 @@ pension = Math.round(gross * PR.pensionRate);
 child = Math.round(gross * PR.childSupportRate);
 }
 const emp = staff.employment_insurance_enrolled? Math.round(gross * PR.employmentInsuranceRate): 0;
-const tax = estimateIncomeTax(gross, health + pension + child + emp, staff.dependents || 0);
+const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0);
 const deductions = [
 { label: "健康保険料", amount: health},
 { label: "厚生年金", amount: pension},
@@ -1840,7 +1849,7 @@ const emp = ei? Math.round(gross * PR.employmentInsuranceRate): 0;
 const health = si? Math.round(gross * PR.healthInsuranceRate): 0;
 const pension = si? Math.round(gross * PR.pensionRate): 0;
 const child = si? Math.round(gross * PR.childSupportRate): 0;
-const tax = estimateIncomeTax(gross, health + pension + child + emp, dep);
+const tax = estimateIncomeTax(gross - (pay["交通費"] || 0), health + pension + child + emp, dep);
 const rows = [];
 if (si) { rows.push(["健康保険料", health], ["厚生年金", pension], ["子ども・子育て支援金", child]); }
 if (ei) { rows.push(["雇用保険料", emp]); }
