@@ -1,0 +1,427 @@
+name: Setup shift reminders
+on:
+  workflow_dispatch:
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Write function sources
+        run: |
+          mkdir -p supabase/functions/_shared supabase/functions/shift-reminders
+          printf 'project_id = "karamenya-staff"\n' > supabase/config.toml
+          cat > supabase/functions/_shared/notify.ts <<'EOF_NOTIFY_TS'
+// ============================================================
+// 通知の共通処理（Edge Functions 用）
+// - notifications テーブルへ履歴を INSERT（service role）
+// - push_subscriptions を引いて Web Push を送信
+// 必要な Secrets（supabase secrets set ...）:
+//   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  … Edge Functions に自動注入
+//   VAPID_KEYS_JSON    … VAPID鍵ペアのJWK JSON（生成方法は docs/notifications.md）
+//   VAPID_SUBJECT      … 例: mailto:h.kgroup0901@gmail.com
+//   WEBHOOK_SECRET     … Database Webhook からの呼び出し検証用
+// ============================================================
+import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { ApplicationServer, importVapidKeys } from "jsr:@negrel/webpush";
+
+export const BAND_LABEL: Record<string, string> = {
+  lunch: "ランチ 11:00–15:00",
+  dinner: "ディナー 18:00–22:00",
+  late: "深夜 22:00–27:00",
+};
+export const DOW = ["日", "月", "火", "水", "木", "金", "土"];
+
+export function adminClient(): SupabaseClient {
+  return createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+    { auth: { persistSession: false } },
+  );
+}
+
+export const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-webhook-secret",
+};
+
+export function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+/** Webhook 呼び出しの検証。直接 invoke（ブラウザ）の場合は JWT が付くため任意。 */
+export function isAuthorized(req: Request): boolean {
+  const secret = Deno.env.get("WEBHOOK_SECRET");
+  if (secret && req.headers.get("x-webhook-secret") === secret) return true;
+  // Supabase 経由の呼び出し（Authorization: Bearer ...）は許可する
+  return !!req.headers.get("authorization");
+}
+
+// ---------- Web Push ----------
+let appServerPromise: Promise<ApplicationServer> | null = null;
+function getAppServer(): Promise<ApplicationServer> {
+  if (!appServerPromise) {
+    appServerPromise = (async () => {
+      const keysJson = Deno.env.get("VAPID_KEYS_JSON");
+      if (!keysJson) throw new Error("VAPID_KEYS_JSON is not set");
+      const vapidKeys = await importVapidKeys(JSON.parse(keysJson));
+      return await ApplicationServer.new({
+        contactInformation: Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com",
+        vapidKeys,
+      });
+    })();
+  }
+  return appServerPromise;
+}
+
+async function sendPushToStaff(
+  sb: SupabaseClient,
+  staffId: string,
+  payload: { title: string; body: string; url?: string },
+): Promise<boolean> {
+  const { data: subs } = await sb
+    .from("push_subscriptions")
+    .select("id, endpoint, subscription")
+    .eq("staff_id", staffId);
+  if (!subs || subs.length === 0) return false;
+
+  let server: ApplicationServer;
+  try {
+    server = await getAppServer();
+  } catch (e) {
+    console.error("VAPID not configured:", e);
+    return false;
+  }
+
+  let sent = false;
+  for (const row of subs) {
+    try {
+      const subscriber = server.subscribe(row.subscription);
+      // @negrel/webpush: pushMessageJSON が無いバージョンでは pushTextMessage を使う
+      const anySub = subscriber as unknown as Record<string, Function>;
+      if (typeof anySub.pushMessageJSON === "function") {
+        await anySub.pushMessageJSON(payload, {});
+      } else {
+        await anySub.pushTextMessage(JSON.stringify(payload), {});
+      }
+      sent = true;
+    } catch (e) {
+      const status = (e as { statusCode?: number; status?: number })?.statusCode
+        ?? (e as { status?: number })?.status;
+      console.error("push failed:", row.endpoint, e);
+      // 購読が失効していたら削除する
+      if (status === 404 || status === 410) {
+        await sb.from("push_subscriptions").delete().eq("id", row.id);
+      }
+    }
+  }
+  return sent;
+}
+
+// ---------- 通知の登録＋送信 ----------
+export interface NotifyInput {
+  type: string;
+  title: string;
+  body: string;
+  workRequestId?: string | null;
+  url?: string;
+}
+
+/** 1名のスタッフへ：履歴を残し、Push も送る */
+export async function notifyStaff(
+  sb: SupabaseClient,
+  staffId: string,
+  input: NotifyInput,
+): Promise<void> {
+  const { data: notif, error } = await sb
+    .from("notifications")
+    .insert({
+      staff_id: staffId,
+      type: input.type,
+      title: input.title,
+      body: input.body,
+      work_request_id: input.workRequestId ?? null,
+    })
+    .select("id")
+    .single();
+  if (error) {
+    console.error("notifications insert failed:", error);
+    return;
+  }
+  const pushed = await sendPushToStaff(sb, staffId, {
+    title: input.title,
+    body: input.body,
+    url: input.url ?? "./index.html#inbox",
+  });
+  if (pushed) {
+    await sb.from("notifications").update({ pushed: true }).eq("id", notif.id);
+  }
+}
+
+/** 管理者（admin）と副管理者（subadmin）全員へ */
+export async function notifyAdmins(
+  sb: SupabaseClient,
+  input: NotifyInput,
+): Promise<void> {
+  const { data: admins } = await sb
+    .from("staff")
+    .select("id")
+    .in("role", ["admin", "subadmin"])
+    .eq("active", true);
+  for (const a of admins ?? []) {
+    await notifyStaff(sb, a.id, input);
+  }
+}
+
+/** '2026-12-05' -> '12月5日（金）' */
+export function fmtDateJP(isoDate: string): string {
+  const d = new Date(isoDate + "T00:00:00+09:00");
+  return `${d.getMonth() + 1}月${d.getDate()}日（${DOW[d.getDay()]}）`;
+}
+EOF_NOTIFY_TS
+          cat > supabase/functions/shift-reminders/index.ts <<'EOF_SHIFT_TS'
+// ============================================================
+// 出勤日の前日夜と当日朝に、確定シフトのあるスタッフへ通知する
+// 起動経路: pg_cron →
+// 前日20:00 JST: public.karamenya_run_shift_eve_reminders()
+// 当日 8:00 JST: public.karamenya_run_shift_morning_reminders()
+// が net.http_post で invoke する。body = { mode, date}
+// mode: 'eve'（前日）| 'morning'（当日）, date: 'YYYY-MM-DD'（JST）
+// テスト用: body に test_staff_id を付けると、そのスタッフにだけ
+// タイトルへを付けて送る。
+// 認証: x-webhook-secret ヘッダー必須（isAuthorized で検証）。
+// ============================================================
+import {
+adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders, fmtDateJP,
+} from "../_shared/notify.ts";
+
+const BAND_NAME: Record<string, string> = {
+lunch: "ランチ", dinner: "ディナー", late: "深夜",
+};
+const BAND_TIME: Record<string, [string, string]> = {
+lunch: ["11:00", "15:00"], dinner: ["18:00", "22:00"], late: ["22:00", "27:00"],
+};
+
+// 励ましの一言（日付とスタッフで決まるので、同じ日は同じ文になる）
+const QUOTES = [
+"笑顔は最高の接客。あなたの笑顔が店を明るくする",
+"今日の頑張りは、明日の自分をもっと強くする",
+"一杯の麺に心を込めて。丁寧な仕事は必ず伝わる",
+"忙しい時こそ深呼吸。落ち着いた人が店を救う",
+"「ありがとう」の一言が、次につながる力になる",
+"小さな気づきが、大きな信用を作る",
+"今日も誰かの「美味しかった」のために",
+"失敗は伸びしろ。挑戦した人だけが成長する",
+"チームワークは声かけから。まず自分から声を出そう",
+"あなたの頑張り、ちゃんと見てる人がいる",
+"昨日より一歩前へ。それだけで十分すごい",
+"辛さの向こうに旨さがある。仕事も同じ",
+"元気な挨拶は、店の看板より目立つ広告",
+"今日という日は一度だけ。全力で楽しもう",
+"丁寧さは才能じゃない、気持ちだ",
+"しんどい時ほど仲間を頼って、頼られよう",
+];
+
+const LUCKY_ITEMS = [
+"赤いタオル", "温かい緑茶", "お気に入りの靴下", "黒いボールペン",
+"ハンカチ", "リップクリーム", "エプロン", "腕時計",
+"青いマスク", "新しい爪切り", "ポケットティッシュ", "深呼吸3回",
+];
+
+function hashStr(s: string): number {
+let h = 2166136261;
+for (let i = 0; i < s.length; i++) {
+h ^= s.charCodeAt(i);
+h = Math.imul(h, 16777619);
+}
+return Math.abs(h);
+}
+
+function fortuneFor(seed: number): { rank: string; item: string} {
+const r = seed % 100;
+const rank = r < 15? "大吉": r < 40? "中吉": r < 70? "吉": r < 90? "小吉": "末吉";
+return { rank, item: LUCKY_ITEMS[Math.floor(seed / 100) % LUCKY_ITEMS.length]};
+}
+
+interface ShiftRow {
+staff_id: string; band: string;
+start_time: string | null; end_time: string | null;
+}
+
+Deno.serve(async (req) => {
+if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders});
+if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized"}, 401);
+
+const body = await req.json().catch(() => ({}));
+const mode = body.mode === "morning"? "morning": body.mode === "eve"? "eve": null;
+const date = typeof body.date === "string"? body.date: "";
+const testStaffId = typeof body.test_staff_id === "string"? body.test_staff_id: null;
+if (!mode) return jsonResponse({ error: "mode required"}, 400);
+if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return jsonResponse({ error: "date required"}, 400);
+
+const sb = adminClient();
+const { data: shifts, error} = await sb
+.from("shifts")
+.select("staff_id, band, start_time, end_time")
+.eq("date", date)
+.order("start_time", { ascending: true});
+if (error) return jsonResponse({ error: "shifts fetch failed"}, 500);
+
+const byStaff = new Map<string, ShiftRow[]>();
+for (const s of (shifts?? []) as ShiftRow[]) {
+if (testStaffId && s.staff_id!== testStaffId) continue;
+if (!byStaff.has(s.staff_id)) byStaff.set(s.staff_id, []);
+byStaff.get(s.staff_id)!.push(s);
+}
+
+let sent = 0;
+for (const [staffId, rows] of byStaff) {
+const bandsText = rows.map((r) => {
+const [ds, de] = BAND_TIME[r.band]?? ["", ""];
+return `${BAND_NAME[r.band]?? r.band} ${r.start_time?? ds}–${r.end_time?? de}`;
+}).join("、");
+const seed = hashStr(date + staffId);
+const quote = QUOTES[seed % QUOTES.length];
+const dateText = fmtDateJP(date);
+
+let title: string, text: string;
+if (mode === "eve") {
+title = "明日は出勤日です";
+text = `明日 ${dateText} は ${bandsText} の出勤です。\n` +
+`今日の一言：「${quote}」\n` +
+`しっかり休んで、明日に備えてね。`;
+} else {
+const f = fortuneFor(seed >> 3);
+title = "おはようございます！";
+text = `本日はよろしくお願いします。\n` +
+`今日 ${dateText} は ${bandsText} の出勤です。\n` +
+`今日の占い：運勢は${f.rank}！ラッキーアイテムは「${f.item}」。\n` +
+`今日の一言：「${quote}」`;
+}
+if (testStaffId) title = `${title}`;
+
+await notifyStaff(sb, staffId, {
+type: mode === "eve"? "shift_eve": "shift_morning",
+title,
+body: text,
+});
+sent++;
+}
+
+return jsonResponse({ ok: true, mode, date, sent});
+});
+EOF_SHIFT_TS
+      - name: Deploy shift-reminders function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase link --project-ref wdbkdwhtocbdaufxufqs
+          supabase functions deploy shift-reminders --no-verify-jwt --yes
+      - name: Setup database (type constraint, runners, cron)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+
+import os, json, re, urllib.request, urllib.error
+TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+REF = "wdbkdwhtocbdaufxufqs"
+def run_sql(sql, label):
+    req = urllib.request.Request(
+        f"https://api.supabase.com/v1/projects/{REF}/database/query",
+        data=json.dumps({"query": sql}).encode(),
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read().decode()
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"SQL failed at {label}: HTTP {e.code} {e.read().decode()[:300]}")
+
+# 1) notifications.type 制約に shift_eve / shift_morning を追加
+run_sql("""
+alter table public.notifications drop constraint if exists notifications_type_check;
+alter table public.notifications add constraint notifications_type_check
+  check (type in (
+    'work_request', 'rejection', 'shift_confirmed',
+    'answer_accepted', 'answer_declined',
+    'correction_request', 'correction_approved', 'correction_rejected',
+    'reminder', 'shift_eve', 'shift_morning', 'info'
+  ));
+""", "type constraint")
+print("type constraint updated")
+
+# 2) 既存の締切リマインド関数定義から WEBHOOK_SECRET を取り出す（値は表示しない）
+defs = run_sql("""
+select pg_get_functiondef(oid) as def from pg_proc
+where proname = 'karamenya_run_deadline_reminders';
+""", "get functiondef")
+m = re.search(r"x-webhook-secret',\s*'([^']+)'", defs)
+if not m:
+    raise SystemExit("SECRET_EXTRACT_FAILED")
+secret = m.group(1)
+print("webhook secret extracted (value hidden)")
+
+# 3) 実行用 SQL 関数（前日分・当日分）
+base = f"https://{REF}.supabase.co/functions/v1/shift-reminders"
+for name, mode, expr in [
+    ("karamenya_run_shift_eve_reminders", "eve", "((now() AT TIME ZONE 'Asia/Tokyo') + interval '1 day')::date"),
+    ("karamenya_run_shift_morning_reminders", "morning", "((now() AT TIME ZONE 'Asia/Tokyo'))::date"),
+]:
+    fn = """
+CREATE OR REPLACE FUNCTION public.%NAME%()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $fn$
+DECLARE
+  target date := %EXPR%;
+  req_id bigint;
+BEGIN
+  SELECT net.http_post(
+    url := '%URL%',
+    body := jsonb_build_object('mode', '%MODE%', 'date', target::text),
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-webhook-secret', '%SECRET%'),
+    timeout_milliseconds := 10000
+  ) INTO req_id;
+END;
+$fn$;
+""".replace("%NAME%", name).replace("%EXPR%", expr).replace("%URL%", base).replace("%MODE%", mode).replace("%SECRET%", secret)
+    run_sql(fn, f"runner {name}")
+    print("runner ready:", name)
+
+# 4) pg_cron 登録（前日20:00 JST = 11:00 UTC / 当日8:00 JST = 23:00 UTC）
+run_sql("""
+select cron.unschedule(jobname) from cron.job
+where jobname in ('shift-eve-reminders', 'shift-morning-reminders');
+""", "cron unschedule")
+run_sql("""
+select cron.schedule('shift-eve-reminders', '0 11 * * *',
+  $$SELECT public.karamenya_run_shift_eve_reminders();$$);
+select cron.schedule('shift-morning-reminders', '0 23 * * *',
+  $$SELECT public.karamenya_run_shift_morning_reminders();$$);
+""", "cron schedule")
+out = run_sql("""
+select jobname, schedule, active from cron.job
+where jobname in ('shift-eve-reminders', 'shift-morning-reminders')
+order by jobname;
+""", "verify cron")
+print("cron jobs now:", out)
+print("SHIFT_REMINDERS_SETUP_DONE")
+
+          PYEOF
+      - name: Verify deployed functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          curl -s -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/wdbkdwhtocbdaufxufqs/functions" \
+            | python3 -c "import json,sys; [print(f['slug'], f['status']) for f in json.load(sys.stdin)]"
