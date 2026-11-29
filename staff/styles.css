@@ -476,6 +476,7 @@ body.admin-dark .logout-row button { color: #9C8692; }
 .adm-pay-row .pname { font-weight: 800; }
 .adm-pay-row .pnet { font-weight: 900; color: var(--accent-deep); white-space: nowrap; font-size: 1.12rem; }
 .adm-pay-sub { font-size: .82rem; color: var(--ink-sub); }
+.adm-pay-est-tag { font-size: .72rem; font-weight: 800; color: #fff; background: var(--accent); border-radius: 999px; padding: 1px 8px; vertical-align: 2px; }
 /* シフト確定・編集 */
 .adm-edit-staff { border-bottom: 2px dashed var(--line); padding: 12px 0; }
 .adm-edit-staff:last-child { border-bottom: none; }
