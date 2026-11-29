@@ -2003,6 +2003,10 @@ applicationServerKey: urlBase64ToUint8Array(CFG.VAPID_PUBLIC_KEY)
 if (sub) await DB.savePushSubscription(sub.toJSON());
 } catch (e) { /* 取れなければバナーを出して手動でONにしてもらう */ }
 }
+// 購読があっても、サーバー側の登録が消えている場合に備えて毎回保存し直す（冪等）。
+if (sub && Notification.permission === "granted") {
+try { await DB.savePushSubscription(sub.toJSON()); } catch (e) {}
+}
 banner.style.display = sub ? "none" : "block";
 btn.style.display = sub ? "none" : "";
 }
