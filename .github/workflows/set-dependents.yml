@@ -1,0 +1,43 @@
+name: Set staff dependents
+on:
+  workflow_dispatch:
+jobs:
+  set:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set staff dependents
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, json, urllib.request, urllib.error
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          REF = "wdbkdwhtocbdaufxufqs"
+          def run_sql(sql, label):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              try:
+                  with urllib.request.urlopen(req, timeout=120) as r:
+                      return r.read().decode()
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"SQL failed at {label}: HTTP {e.code} {e.read().decode()[:300]}")
+
+          out = run_sql("""
+          update public.staff set dependents = 2
+          where id = '691f10e9-4c1e-4517-8f4f-8fb64c5630f3' returning name, dependents;
+          """, "yanagimura")
+          print("yanagimura:", out)
+          out = run_sql("""
+          update public.staff set dependents = 1
+          where id = 'f5ddeb49-8f64-4158-bc06-f93dd8a65ce7' returning name, dependents;
+          """, "senoo")
+          print("senoo:", out)
+          out = run_sql("""
+          select name, dependents from public.staff where active order by dependents desc, name;
+          """, "verify all")
+          print("all staff dependents:", out)
+          print("DEPENDENTS_SET_DONE")
+          PYEOF
