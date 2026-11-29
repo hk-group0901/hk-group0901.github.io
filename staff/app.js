@@ -2343,9 +2343,23 @@ async function renderAdminPayrolls() {
 const { y, m} = admState;
 admPayrolls = [];
 for (const s of STAFF) {
-admPayrolls.push({ staff: s, p: await computePayroll(s, y, m)});
+const p = await computePayroll(s, y, m);
+// 打刻実績がまだ無い月は、確定シフトからの概算も出す（管理者用）。
+// 社員（月給制）と管理者本人は概算の対象外。CSV・コピー出力は従来どおり
+// 実績ベースの p だけを使う（概算を税理士送付用に混ぜない）。
+let est = null;
+if (s.pay_type!== "salary" && s.role!== "admin" && p.days === 0) {
+const e = await computeShiftEstimate(s, y, m);
+if (e.shiftCount > 0) est = e;
 }
-$("adm-pay-list").innerHTML = admPayrolls.map(({ staff: s, p}, i) =>
+admPayrolls.push({ staff: s, p, est });
+}
+$("adm-pay-list").innerHTML = admPayrolls.map(({ staff: s, p, est }, i) => est?
+`<button type="button" class="adm-pay-row" data-pay-idx="${i}">
+<span><span class="pname">${esc(s.name)}</span> <span class="adm-pay-est-tag">概算</span><br>
+<span class="adm-pay-sub">支給 ${fmtYen(est.gross)}／控除 ${fmtYen(est.gross - est.net)}／${est.days}日（${est.provisional? "希望": "確定シフト"}）</span></span>
+<span class="pnet">${fmtYen(est.net)}</span>
+</button>`:
 `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
 <span><span class="pname">${esc(s.name)}</span><br>
 <span class="adm-pay-sub">支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}／${p.days}日</span></span>
@@ -2360,9 +2374,31 @@ else { admState.payDetailId = null; $("adm-pay-detail").innerHTML = "";}
 }
 }
 function renderAdminPayDetail(idx) {
-const { staff: s, p} = admPayrolls[idx];
+const { staff: s, p, est } = admPayrolls[idx];
 if (!s) return;
 admState.payDetailId = s.id;
+if (est && p.days === 0) {
+const rowE = (label, val) => `<tr><td>${esc(label)}</td><td class="num">${esc(val)}</td></tr>`;
+const notes = [est.provisional? "希望から計算した暫定の概算です。": "確定シフトから計算した概算です。", "実際の金額は、打刻の記録や締め日の確定内容で変わります。"];
+if (est.quotaState === "unknown") notes.push(`今月の売上が未確定のため通常時給で計算しています。ノルマ達成の場合は、手取り予想が約${fmtYen(est.altNet)}になります。`);
+else if (est.quotaState === "achieved") notes.push("今月はノルマ達成の時給で計算しています。");
+else if (est.quotaState === "missed") notes.push("今月の売上はノルマ未達のため、通常時給＋深夜割増で計算しています。");
+$("adm-pay-detail").innerHTML = `
+<div class="card" style="text-align:center">
+<div style="font-size:1.2rem;font-weight:900">給与の概算（${admState.y}年${admState.m + 1}月分）</div>
+<div style="font-size:1.05rem;font-weight:800;margin-top:4px">${esc(s.name)} 殿</div>
+</div>
+<div class="pay-hero">
+<div class="label">手取りの概算</div>
+<div class="amount">${fmtYen(est.net)}</div>
+</div>
+<div class="card"><h2>概算の内訳</h2><table class="pay-table">
+${rowE(`出勤日数（${est.provisional? "希望": "確定シフト"}）`, `${est.days}日`) + rowE("労働時間", `${fmtHM(est.workMin)}（深夜 ${fmtHM(est.nightMin)}）`) + rowE("支給合計の予想", fmtYen(est.gross)) + rowE("時給", `${fmtYen(est.wage)}${est.nightIncluded? "（深夜手当込み）": ""}`)}
+</table>
+<p style="font-size:.82rem;color:var(--ink-sub);margin:8px 0 0">${esc(notes.join(" "))}</p></div>`;
+$("adm-pay-detail").scrollIntoView({ behavior: "smooth", block: "start" });
+return;
+}
 const row = (label, val) => `<tr><td>${esc(label)}</td><td class="num">${esc(val)}</td></tr>`;
 $("adm-pay-detail").innerHTML = `
 <div class="card" style="text-align:center">
