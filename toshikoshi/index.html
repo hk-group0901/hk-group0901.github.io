@@ -110,7 +110,7 @@ footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; pa
 <div class="lb">受け取り時間（12月30日）</div>
 <select id="slot"></select>
 <div class="lb">備考（任意）</div>
-<input type="text" id="fMemo" placeholder="例：辛さ控えめ希望 など">
+<input type="text" id="fMemo" placeholder="ご要望があればどうぞ">
 <div id="done">
 <h4>予約内容ができました</h4>
 <pre id="doneText"></pre>
@@ -248,6 +248,27 @@ document.getElementById("submitBtn").addEventListener("click", function(){
   lines.push("・電話：" + tel);
   if(memo) lines.push("・備考：" + memo);
   var text = lines.join("\n");
+  // 名簿へ記録（失敗してもLINE送信はそのまま進める）
+  try{
+    fetch("https://wdbkdwhtocbdaufxufqs.supabase.co/rest/v1/toshikoshi_reservations", {
+      method: "POST",
+      headers: {
+        "apikey": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc",
+        "Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal"
+      },
+      body: JSON.stringify({
+        name: name, tel: tel, pickup_slot: slotEl.value,
+        flavor: FLAVORS[st.flavor].n, spice: st.spice,
+        noodle: NOODLES[st.noodle], garlic: GARLICS[st.garlic].n,
+        size: SIZES[st.size].n, soup: SOUPS[st.soup].n,
+        tops: topsList.length ? topsList.join("、") : "なし",
+        qty: st.qty, unit_price: unitPrice(), container_price: containerPrice(),
+        total: goods + cont, memo: memo || null
+      })
+    });
+  }catch(e){}
   document.getElementById("doneText").textContent = text;
   document.getElementById("lineBtn").href = "https://line.me/R/oaMessage/@557ayhxg/?" + encodeURIComponent(text);
   var d = document.getElementById("done");
