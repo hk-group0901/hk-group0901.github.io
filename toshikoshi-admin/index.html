@@ -41,6 +41,15 @@ button.small{ padding:7px 12px; font-size:13px; }
 .hidden{ display:none; }
 .bar2{ display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
 .note{ font-size:12px; color:var(--sub); line-height:1.7; }
+.addbtn{ width:100%; margin:0 0 12px; background:var(--red); color:#fff; border:none; border-radius:12px; padding:14px; font-size:16px; font-weight:700; cursor:pointer; }
+.fcard{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+.fcard h3{ margin:0 0 10px; font-size:16px; }
+.frow{ margin-bottom:12px; } .frow label{ display:block; font-size:13px; color:var(--sub); margin-bottom:5px; }
+.frow select,.frow input{ width:100%; background:#26262b; border:1px solid var(--line); color:var(--txt); border-radius:10px; padding:11px; font-size:16px; margin:0; }
+.tops{ display:flex; flex-wrap:wrap; gap:8px; }
+.tops label{ display:inline-block; background:#26262b; border:1px solid var(--line); color:var(--txt); border-radius:999px; padding:8px 13px; font-size:14px; margin:0; cursor:pointer; }
+.tops input{ display:none; } .tops label.on{ background:var(--gold); color:#1a1a1a; border-color:var(--gold); font-weight:700; }
+.fprice{ font-size:15px; margin:10px 0; } .fprice b{ color:var(--gold); font-size:19px; }
 </style>
 </head>
 <body>
@@ -63,6 +72,27 @@ button.small{ padding:7px 12px; font-size:13px; }
 <button class="ghost small" id="reloadBtn">更新</button>
 <button class="ghost small" id="logoutBtn">ログアウト</button>
 </span>
+</div>
+<button class="addbtn" id="addToggle">＋ 店側で予約を追加（電話・店頭）</button>
+<div class="fcard" id="addForm" style="display:none">
+<h3>店側受付の予約を追加</h3>
+<div class="frow"><label>お名前 *</label><input type="text" id="f-name" placeholder="例：山田 花子"></div>
+<div class="frow"><label>電話番号</label><input type="tel" id="f-tel" placeholder="例：090-0000-0000"></div>
+<div class="frow"><label>受け取り時間（12/30）</label><select id="f-slot"></select></div>
+<div class="frow"><label>味</label><select id="f-flavor"><option>辛麺</option><option>トマト辛麺</option><option>みそ辛麺</option></select></div>
+<div class="frow"><label>辛さ</label><select id="f-spice"></select></div>
+<div class="frow"><label>麺の種類</label><select id="f-noodle"><option>こんにゃく麺</option><option>中華冷麺</option><option>うどん麺</option><option>ご飯</option></select></div>
+<div class="frow"><label>ニンニクの量</label><select id="f-garlic"><option>抜き</option><option>少なめ</option><option>半分</option><option selected>普通</option><option>増量</option></select></div>
+<div class="frow"><label>麺の量</label><select id="f-size"><option>ハーフ</option><option selected>レギュラー</option><option>大盛り</option></select></div>
+<div class="frow"><label>具材・スープの量</label><select id="f-soup"><option>ふつう</option><option>デカどんぶり</option></select></div>
+<div class="frow"><label>トッピング</label><div class="tops" id="f-tops"></div></div>
+<div class="frow"><label>個数</label><input type="number" id="f-qty" value="1" min="1" max="20"></div>
+<div class="frow"><label>受付方法</label><select id="f-via"><option>電話</option><option>店頭</option><option>その他</option></select></div>
+<div class="frow"><label>ステータス</label><select id="f-status"><option selected>確定</option><option>未確定</option></select></div>
+<div class="frow"><label>備考</label><input type="text" id="f-memo" placeholder="メモがあれば"></div>
+<div class="fprice" id="f-price"></div>
+<button class="addbtn" id="f-submit" style="margin:0">この内容で追加する</button>
+<div class="err" id="f-err"></div>
 </div>
 <div class="card">
 <div class="sum">
@@ -106,6 +136,65 @@ async function login(){
     err.textContent = "ログインできませんでした：" + e.message;
   }
 }
+
+
+var REG=[1080,1140,1190,1250,1300,1360,1410,1460,1510,1560,1610,1660,1710,1760,1810,1860,1910,1960,2010,2060,2110];
+var HALF=[940,990,1040,1090,1140,1190,1250,1300,1350,1400,1450,1500,1550,1600,1650,1700,1750,1800,1850,1900,1950];
+var TOPS={'バジルピューレ':110,'チーズ':220,'高菜':220,'とき卵':220,'ニラ増量':220,'ミンチ増量':280,'メンマ':220,'水餃子':220,'焼き茄子':280};
+var SLOTS=['11:00','11:30','12:00','12:30','13:00','13:30','14:00','14:30','15:00','15:30','16:00','16:30','17:00'];
+function fid(id){ return document.getElementById(id); }
+function initForm(){
+  fid('f-slot').innerHTML = SLOTS.map(function(s){ return '<option>'+s+'</option>'; }).join('');
+  var sp=''; for(var i=0;i<=100;i++) sp+='<option value="'+i+'"'+(i===5?' selected':'')+'>'+i+'辛</option>';
+  fid('f-spice').innerHTML = sp;
+  fid('f-tops').innerHTML = Object.keys(TOPS).map(function(t){ return '<label data-t="'+t+'"><input type="checkbox" value="'+t+'">'+t+' +¥'+TOPS[t]+'</label>'; }).join('');
+  fid('f-tops').addEventListener('click', function(e){ var lb=e.target.closest('label'); if(!lb) return; setTimeout(function(){ lb.classList.toggle('on', lb.querySelector('input').checked); calcForm(); },0); });
+  ['f-flavor','f-spice','f-garlic','f-size','f-soup','f-qty'].forEach(function(id){ fid(id).addEventListener('change', calcForm); fid(id).addEventListener('input', calcForm); });
+  fid('addToggle').addEventListener('click', function(){ var f=fid('addForm'); f.style.display = f.style.display==='none' ? 'block' : 'none'; });
+  fid('f-submit').addEventListener('click', submitForm);
+  calcForm();
+}
+function formVals(){
+  var spice=parseInt(fid('f-spice').value,10), size=fid('f-size').value;
+  var band = spice===0?0:Math.ceil(spice/5);
+  var unit = (size==='ハーフ'?HALF:REG)[band];
+  var flavor=fid('f-flavor').value; if(flavor!=='辛麺') unit+=170;
+  if(fid('f-garlic').value==='増量') unit+=220;
+  if(size==='大盛り') unit+=110;
+  if(fid('f-soup').value==='デカどんぶり') unit+=330;
+  var tops=[].slice.call(document.querySelectorAll('#f-tops input:checked')).map(function(c){ return c.value; });
+  tops.forEach(function(t){ unit+=TOPS[t]; });
+  var cont=110; if(tops.indexOf('バジルピューレ')>=0) cont+=60; if(tops.indexOf('チーズ')>=0) cont+=60;
+  var qty=parseInt(fid('f-qty').value,10)||1; qty=Math.max(1,Math.min(20,qty));
+  return { spice:spice, size:size, flavor:flavor, unit:unit, cont:cont, qty:qty, tops:tops, total:(unit+cont)*qty };
+}
+function calcForm(){ var v=formVals(); fid('f-price').innerHTML = '単価 ¥'+v.unit.toLocaleString()+' ＋ 容器代 ¥'+v.cont.toLocaleString()+' × '+v.qty+'個 ＝ 合計 <b>¥'+v.total.toLocaleString()+'</b>'; }
+async function submitForm(){
+  var name=fid('f-name').value.trim();
+  if(!name){ fid('f-err').textContent='お名前を入れてください'; return; }
+  fid('f-err').textContent='';
+  var v=formVals();
+  var memoBase=fid('f-memo').value.trim();
+  var row={ name:name, tel:fid('f-tel').value.trim(), pickup_slot:fid('f-slot').value, flavor:v.flavor, spice:v.spice,
+    noodle:fid('f-noodle').value, garlic:fid('f-garlic').value, size:v.size, soup:fid('f-soup').value,
+    tops: v.tops.length? v.tops.join('、') : 'なし', qty:v.qty, unit_price:v.unit, container_price:v.cont,
+    total:v.total, memo: ('【'+fid('f-via').value+'受付】 '+memoBase).trim(), status:fid('f-status').value };
+  var btn=fid('f-submit'); btn.disabled=true; btn.textContent='追加中…';
+  try{
+    var res=await fetch(SB+'/rest/v1/toshikoshi_reservations',{ method:'POST',
+      headers:{ apikey:ANON, Authorization:'Bearer '+token, 'Content-Type':'application/json', Prefer:'return=minimal' },
+      body: JSON.stringify(row) });
+    if(!res.ok) throw new Error(await res.text());
+    fid('f-name').value=''; fid('f-tel').value=''; fid('f-memo').value='';
+    [].slice.call(document.querySelectorAll('#f-tops input:checked')).forEach(function(c){ c.checked=false; c.closest('label').classList.remove('on'); });
+    calcForm();
+    fid('addForm').style.display='none';
+    await load();
+    alert('予約を追加しました');
+  }catch(e){ fid('f-err').textContent='追加できませんでした: '+e.message; }
+  btn.disabled=false; btn.textContent='この内容で追加する';
+}
+initForm();
 
 async function load(){
   var r = await fetch(SB + "/rest/v1/toshikoshi_reservations?select=*&order=pickup_slot.asc,created_at.asc", {
