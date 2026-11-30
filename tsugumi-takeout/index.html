@@ -3,28 +3,28 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>麺屋つぐみ テイクアウト｜都城市上町</title>
-<meta name="description" content="麺屋つぐみ（都城市上町・千日通り）のテイクアウトページ見本。濃厚魚介豚骨つけ麺、味噌ラーメン、ラーメンをお持ち帰り。">
+<title>麺屋つぐみ テイクアウト・オンライン注文｜都城市上町</title>
+<meta name="description" content="麺屋つぐみ（都城市上町・千日通り）のテイクアウトページ見本。濃厚魚介豚骨つけ麺、味噌ラーメン、ラーメンをオンライン注文でお持ち帰り。">
 <style>
   :root{
     --ink:#22201d; --sub:#6f6a61; --red:#b3271e; --red-dark:#8f1d16;
     --bg:#faf7f2; --card:#ffffff; --line:#e7e0d4; --gold:#c9a24b;
   }
   *{margin:0;padding:0;box-sizing:border-box;}
-  body{font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;}
-  .sample-badge{position:fixed;top:10px;right:10px;z-index:50;background:rgba(34,32,29,.85);color:#fff;font-size:11px;letter-spacing:.15em;padding:5px 12px;border-radius:999px;}
+  body{font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;padding-bottom:86px;}
   header{background:var(--ink);color:#fff;text-align:center;padding:14px 16px 12px;}
-  header .shopname{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:15px;letter-spacing:.5em;text-indent:.5em;}
+  header .shopname{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:16px;letter-spacing:.5em;text-indent:.5em;}
   header .shopname b{color:var(--gold);font-weight:600;}
+  .sample-strip{background:#efe7d6;color:#57503f;text-align:center;font-size:11px;letter-spacing:.18em;padding:5px 10px;}
   .hero{position:relative;}
-  .hero img{width:100%;height:300px;object-fit:cover;display:block;}
+  .hero img{width:100%;height:280px;object-fit:cover;object-position:center 62%;display:block;}
   .hero .hero-text{position:absolute;left:0;right:0;bottom:0;padding:38px 20px 18px;background:linear-gradient(transparent,rgba(0,0,0,.72));color:#fff;}
   .hero h1{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:27px;letter-spacing:.12em;line-height:1.35;}
   .hero p{font-size:13px;opacity:.92;margin-top:4px;}
   .wrap{max-width:640px;margin:0 auto;padding:0 16px 40px;}
   .cta{display:flex;gap:10px;margin:18px 0 4px;}
   .cta a{flex:1;text-align:center;text-decoration:none;font-weight:700;font-size:15px;padding:14px 6px;border-radius:10px;}
-  .cta .tel{background:var(--red);color:#fff;box-shadow:0 4px 14px rgba(179,39,30,.35);}
+  .cta .order{background:var(--red);color:#fff;box-shadow:0 4px 14px rgba(179,39,30,.35);}
   .cta .ig{background:#fff;color:var(--ink);border:1.5px solid var(--ink);}
   .note{font-size:12px;color:var(--sub);text-align:center;margin-top:8px;}
   h2{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:20px;letter-spacing:.14em;margin:30px 0 6px;padding-left:10px;border-left:4px solid var(--red);}
@@ -37,11 +37,36 @@
   .card .price{color:var(--red);font-size:18px;white-space:nowrap;}
   .card .desc{font-size:13px;color:var(--sub);margin-top:4px;}
   .limit{display:inline-block;background:var(--red);color:#fff;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:2px;}
-  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;}
-  table td{padding:11px 16px;font-size:15px;border-bottom:1px solid var(--line);}
-  table tr:last-child td{border-bottom:none;}
-  table td.p{text-align:right;font-weight:700;white-space:nowrap;}
-  table .cat td{background:#f3eee4;font-weight:700;font-size:13px;letter-spacing:.12em;color:#57503f;padding:8px 16px;}
+  .cat-title{font-weight:700;font-size:13px;letter-spacing:.12em;color:#57503f;background:#f3eee4;border:1px solid var(--line);border-radius:10px 10px 0 0;padding:8px 16px;margin-top:14px;}
+  .items{background:var(--card);border:1px solid var(--line);border-top:none;border-radius:0 0 10px 10px;overflow:hidden;}
+  .item{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line);}
+  .item:last-child{border-bottom:none;}
+  .item .meta{flex:1;min-width:0;}
+  .item .nm{font-size:15px;font-weight:600;}
+  .item .pr{font-size:13px;color:var(--sub);}
+  .item .pr b{color:var(--red);font-size:14px;}
+  .stepper{display:flex;align-items:center;gap:8px;flex:none;}
+  .stepper button{width:34px;height:34px;border-radius:50%;border:1.5px solid var(--ink);background:#fff;font-size:18px;line-height:1;cursor:pointer;color:var(--ink);}
+  .stepper button.plus{background:var(--red);border-color:var(--red);color:#fff;}
+  .stepper .qty{min-width:20px;text-align:center;font-weight:700;font-size:16px;}
+  .cartbar{position:fixed;left:0;right:0;bottom:0;background:var(--ink);color:#fff;padding:12px 16px calc(12px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:12px;z-index:40;box-shadow:0 -4px 16px rgba(0,0,0,.25);}
+  .cartbar .sum{flex:1;}
+  .cartbar .sum .lbl{font-size:11px;opacity:.75;}
+  .cartbar .sum .amt{font-size:20px;font-weight:700;line-height:1.2;}
+  .cartbar button{background:var(--red);color:#fff;border:none;font-weight:700;font-size:15px;padding:13px 20px;border-radius:10px;cursor:pointer;}
+  .cartbar button:disabled{background:#555;cursor:not-allowed;}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;}
+  .panel h3{font-size:16px;margin-bottom:10px;}
+  .sumrow{display:flex;justify-content:space-between;font-size:14px;padding:5px 0;border-bottom:1px dashed var(--line);}
+  .sumrow.total{border-bottom:none;font-weight:700;font-size:17px;padding-top:10px;}
+  .sumrow .fee{color:var(--sub);font-size:13px;}
+  label.f{display:block;font-size:13px;font-weight:700;margin:14px 0 5px;}
+  input[type=text],input[type=tel],select,textarea{width:100%;font-size:16px;padding:11px 12px;border:1px solid #cfc7b8;border-radius:9px;background:#fff;font-family:inherit;}
+  textarea{resize:vertical;min-height:56px;}
+  .submit{width:100%;background:var(--red);color:#fff;border:none;font-weight:700;font-size:16px;padding:15px;border-radius:11px;cursor:pointer;margin-top:18px;}
+  .done{text-align:center;padding:14px 4px;}
+  .done .big{font-size:20px;font-weight:700;margin:8px 0 4px;}
+  .done .ono{color:var(--red);font-weight:700;font-size:15px;letter-spacing:.08em;}
   .steps{display:grid;gap:10px;}
   .step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;display:flex;gap:12px;align-items:flex-start;}
   .step .num{background:var(--red);color:#fff;font-weight:700;width:26px;height:26px;border-radius:50%;text-align:center;line-height:26px;flex:none;font-size:14px;}
@@ -53,17 +78,18 @@
   .info dt{color:#bdb5a4;}
   .info a{color:#ffd98a;}
   footer{text-align:center;font-size:11px;color:var(--sub);padding:22px 16px 30px;}
+  .hidden{display:none;}
 </style>
 </head>
 <body>
-<div class="sample-badge">SAMPLE ― 見本ページ</div>
 
 <header>
   <div class="shopname">麺屋 <b>つぐみ</b></div>
 </header>
+<div class="sample-strip">SAMPLE ― 見本ページ（オンライン注文デモ）</div>
 
 <div class="hero">
-  <img src="https://miyazakimountain.net/wp-content/uploads/2026/08/tsugumi-eyecatch-proposal-A-860x484.jpg" alt="麺屋つぐみのラーメン">
+  <img src="https://miyazakimountain.net/wp-content/uploads/2026/08/0G6A4766.jpg" alt="麺屋つぐみの濃厚魚介豚骨つけ麺">
   <div class="hero-text">
     <h1>お店の味を、<br>そのままお持ち帰り。</h1>
     <p>麺屋つぐみ テイクアウト ― 都城市上町・千日通り</p>
@@ -72,10 +98,10 @@
 
 <div class="wrap">
   <div class="cta">
-    <a class="tel" href="tel:0986771297">電話で注文する<br><span style="font-size:12px;font-weight:400;">0986-77-1297</span></a>
+    <a class="order" href="#order">オンライン注文<br><span style="font-size:12px;font-weight:400;">スマホからそのまま注文できます</span></a>
     <a class="ig" href="https://www.instagram.com/menya.tsugumi/" target="_blank" rel="noopener">Instagram<br><span style="font-size:12px;font-weight:400;">@menya.tsugumi</span></a>
   </div>
-  <p class="note">ご注文はお電話で承ります。できあがり時間に合わせてご来店ください。</p>
+  <p class="note">電話でのご注文は <a href="tel:0986771297" style="color:var(--red);font-weight:700;">0986-77-1297</a> へ。</p>
 
   <h2>おすすめ</h2>
   <p class="lead">大阪で10年修行した店主の、素材に妥協しない一杯。</p>
@@ -96,36 +122,41 @@
     </div>
   </div>
 
-  <h2>メニュー</h2>
-  <p class="lead">価格は税込。麺の固さはご注文時に選べます。</p>
-  <table>
-    <tr class="cat"><td colspan="2">ラーメン</td></tr>
-    <tr><td>ラーメン</td><td class="p">¥870</td></tr>
-    <tr><td>味噌ラーメン</td><td class="p">¥920</td></tr>
-    <tr><td>濃厚魚介豚骨つけ麺（10食限定）</td><td class="p">¥1,100</td></tr>
-    <tr><td>チャーシューメン</td><td class="p">¥1,370</td></tr>
-    <tr><td>味噌チャーシューメン</td><td class="p">¥1,420</td></tr>
-    <tr class="cat"><td colspan="2">トッピング・追加</td></tr>
-    <tr><td>味玉</td><td class="p">¥150</td></tr>
-    <tr><td>麺大盛り</td><td class="p">¥250</td></tr>
-    <tr><td>替え玉（つけ麺は不可）</td><td class="p">¥200</td></tr>
-    <tr class="cat"><td colspan="2">セット・一品</td></tr>
-    <tr><td>餃子セット（ライス・餃子3個・キムチ・高菜）</td><td class="p">¥400</td></tr>
-    <tr><td>ライスセット（ライス・キムチ・高菜）</td><td class="p">¥200</td></tr>
-    <tr><td>チャーシューへた丼セット</td><td class="p">¥450</td></tr>
-    <tr><td>5品盛り合わせ（チャーシュー・味もやし・キムチ・味玉・メンマ）</td><td class="p">¥1,100</td></tr>
-    <tr><td>学割ライス（学生限定・ライス大盛り無料）</td><td class="p">¥100</td></tr>
-    <tr class="cat"><td colspan="2">ドリンク</td></tr>
-    <tr><td>アサヒ瓶ビール（小）</td><td class="p">¥550</td></tr>
-    <tr><td>レモンサワー</td><td class="p">¥450</td></tr>
-    <tr><td>焼酎 霧島（限定）</td><td class="p">¥400</td></tr>
-    <tr><td>コーラ（瓶）／ウーロン茶（瓶）</td><td class="p">各¥300</td></tr>
-  </table>
-  <p class="note">※ラーメンのスープと麺は別容器でお渡しします。お早めにお召し上がりください。</p>
+  <h2 id="order">オンライン注文</h2>
+  <p class="lead">品目を選んで数量を入れるだけ。お支払いはご来店時に現金でお願いします。麺類は1点につき容器代 ¥100 を頂戴します。</p>
+  <div id="menu"></div>
+
+  <div id="checkout" class="hidden">
+    <h2>注文内容の確認</h2>
+    <div class="panel">
+      <h3>ご注文内容</h3>
+      <div id="summary"></div>
+      <label class="f" for="cname">お名前</label>
+      <input type="text" id="cname" placeholder="例）山田 太郎" autocomplete="name">
+      <label class="f" for="ctel">電話番号</label>
+      <input type="tel" id="ctel" placeholder="例）090-0000-0000" autocomplete="tel">
+      <label class="f" for="ctime">受け取り希望時間</label>
+      <select id="ctime"></select>
+      <label class="f" for="cnote">ご要望（麺の固さなど）</label>
+      <textarea id="cnote" placeholder="例）麺かため、つけ麺は温かい麺で"></textarea>
+      <button class="submit" id="submitBtn">注文を確定する</button>
+      <p class="note">※見本ページのため、この注文は実際には送信されません。本番ではお店の公式LINEに注文が届きます。</p>
+    </div>
+  </div>
+
+  <div id="doneBox" class="hidden">
+    <h2>ご注文ありがとうございます</h2>
+    <div class="panel done">
+      <div class="ono" id="orderNo"></div>
+      <div class="big">ご注文を受け付けました</div>
+      <p style="font-size:14px;color:var(--sub);">受け取り希望時間に合わせてご来店ください。<br>お支払いは店頭で現金のみです。</p>
+      <div id="doneSummary" style="text-align:left;margin-top:14px;"></div>
+    </div>
+  </div>
 
   <h2>ご注文の流れ</h2>
   <div class="steps">
-    <div class="step"><div class="num">1</div><div><b>お電話で注文</b><span>0986-77-1297 へ、品目と受け取り時間をお伝えください。</span></div></div>
+    <div class="step"><div class="num">1</div><div><b>スマホから注文</b><span>品目と受け取り時間を選んで送信。電話注文も今まで通りOKです。</span></div></div>
     <div class="step"><div class="num">2</div><div><b>ご来店・お支払い</b><span>できあがり時間に合わせてご来店ください。お支払いは現金のみです。</span></div></div>
     <div class="step"><div class="num">3</div><div><b>お持ち帰り</b><span>スープと麺は別容器。ご自宅で温めてお召し上がりください。</span></div></div>
   </div>
@@ -148,5 +179,148 @@
   麺屋つぐみ ― このページはテイクアウトページの見本（サンプル）です。<br>
   メニュー・価格は公開情報（2026年4月時点）をもとに作成しています。
 </footer>
+
+<div class="cartbar" id="cartbar">
+  <div class="sum">
+    <div class="lbl">合計（容器代込み）</div>
+    <div class="amt" id="cartTotal">¥0</div>
+  </div>
+  <button id="goCheckout" disabled>注文手続きへ</button>
+</div>
+
+<script>
+var CONTAINER_FEE = 100;
+var MENU = [
+  {cat:"ラーメン", items:[
+    {id:"ramen", name:"ラーメン", price:870, container:true},
+    {id:"miso", name:"味噌ラーメン", price:920, container:true},
+    {id:"tsukemen", name:"濃厚魚介豚骨つけ麺（10食限定）", price:1100, container:true},
+    {id:"chashu", name:"チャーシューメン", price:1370, container:true},
+    {id:"misochashu", name:"味噌チャーシューメン", price:1420, container:true}
+  ]},
+  {cat:"トッピング・追加", items:[
+    {id:"ajitama", name:"味玉", price:150},
+    {id:"omori", name:"麺大盛り", price:250},
+    {id:"kaedama", name:"替え玉（つけ麺は不可）", price:200}
+  ]},
+  {cat:"セット・一品", items:[
+    {id:"gyozaset", name:"餃子セット（ライス・餃子3個・キムチ・高菜）", price:400},
+    {id:"riceset", name:"ライスセット（ライス・キムチ・高菜）", price:200},
+    {id:"hetadon", name:"チャーシューへた丼セット", price:450},
+    {id:"gomori", name:"5品盛り合わせ（チャーシュー・味もやし・キムチ・味玉・メンマ）", price:1100},
+    {id:"gakuwari", name:"学割ライス（学生限定・大盛り無料）", price:100}
+  ]},
+  {cat:"ドリンク", items:[
+    {id:"beer", name:"アサヒ瓶ビール（小）", price:550},
+    {id:"lemon", name:"レモンサワー", price:450},
+    {id:"shochu", name:"焼酎 霧島（限定）", price:400},
+    {id:"cola", name:"コーラ（瓶）", price:300},
+    {id:"oolong", name:"ウーロン茶（瓶）", price:300}
+  ]}
+];
+var cart = {};
+var byId = {};
+MENU.forEach(function(g){ g.items.forEach(function(it){ byId[it.id]=it; cart[it.id]=0; }); });
+
+function yen(n){ return "¥" + n.toLocaleString("ja-JP"); }
+
+function renderMenu(){
+  var html = "";
+  MENU.forEach(function(g){
+    html += '<div class="cat-title">' + g.cat + '</div><div class="items">';
+    g.items.forEach(function(it){
+      html += '<div class="item"><div class="meta"><div class="nm">' + it.name + '</div>'
+        + '<div class="pr"><b>' + yen(it.price) + '</b>' + (it.container ? ' ＋容器代' + yen(CONTAINER_FEE) : '') + '</div></div>'
+        + '<div class="stepper"><button data-act="minus" data-id="' + it.id + '" aria-label="減らす">−</button>'
+        + '<span class="qty" id="q-' + it.id + '">0</span>'
+        + '<button class="plus" data-act="plus" data-id="' + it.id + '" aria-label="増やす">＋</button></div></div>';
+    });
+    html += '</div>';
+  });
+  document.getElementById("menu").innerHTML = html;
+}
+
+function totals(){
+  var items = 0, subtotal = 0, containers = 0;
+  Object.keys(cart).forEach(function(id){
+    var q = cart[id]; if(!q) return;
+    items += q; subtotal += byId[id].price * q;
+    if(byId[id].container) containers += q;
+  });
+  return {items:items, subtotal:subtotal, fee:containers*CONTAINER_FEE, total:subtotal + containers*CONTAINER_FEE};
+}
+
+function refresh(){
+  var t = totals();
+  document.getElementById("cartTotal").textContent = yen(t.total);
+  document.getElementById("goCheckout").disabled = t.items === 0;
+  if(t.items > 0 && !document.getElementById("checkout").classList.contains("hidden")) renderSummary();
+}
+
+function renderSummary(){
+  var t = totals(), html = "";
+  Object.keys(cart).forEach(function(id){
+    var q = cart[id]; if(!q) return;
+    html += '<div class="sumrow"><span>' + byId[id].name + ' × ' + q + '</span><span>' + yen(byId[id].price*q) + '</span></div>';
+  });
+  if(t.fee > 0) html += '<div class="sumrow"><span class="fee">容器代</span><span class="fee">' + yen(t.fee) + '</span></div>';
+  html += '<div class="sumrow total"><span>合計</span><span>' + yen(t.total) + '</span></div>';
+  document.getElementById("summary").innerHTML = html;
+}
+
+document.addEventListener("click", function(e){
+  var b = e.target.closest("button[data-act]");
+  if(b){
+    var id = b.getAttribute("data-id");
+    cart[id] = Math.max(0, Math.min(20, cart[id] + (b.getAttribute("data-act") === "plus" ? 1 : -1)));
+    document.getElementById("q-" + id).textContent = cart[id];
+    refresh();
+  }
+});
+
+document.getElementById("goCheckout").addEventListener("click", function(){
+  document.getElementById("checkout").classList.remove("hidden");
+  renderSummary();
+  document.getElementById("checkout").scrollIntoView({behavior:"smooth"});
+});
+
+function fillTimes(){
+  var sel = document.getElementById("ctime"), html = '<option value="最短（約20分後）">最短（約20分後）</option>';
+  for(var h = 11; h <= 20; h++){
+    for(var m = 0; m < 60; m += 15){
+      if(h === 20 && m > 0) break;
+      var t = h + ":" + (m === 0 ? "00" : m);
+      html += '<option value="' + t + '">' + t + '</option>';
+    }
+  }
+  sel.innerHTML = html;
+}
+
+document.getElementById("submitBtn").addEventListener("click", function(){
+  var name = document.getElementById("cname").value.trim();
+  var tel = document.getElementById("ctel").value.trim();
+  if(!name){ alert("お名前を入力してください"); return; }
+  if(!tel){ alert("電話番号を入力してください"); return; }
+  var no = "TG-" + Math.floor(1000 + Math.random() * 9000);
+  document.getElementById("orderNo").textContent = "注文番号 " + no;
+  var t = totals(), html = "";
+  Object.keys(cart).forEach(function(id){
+    var q = cart[id]; if(!q) return;
+    html += '<div class="sumrow"><span>' + byId[id].name + ' × ' + q + '</span><span>' + yen(byId[id].price*q) + '</span></div>';
+  });
+  if(t.fee > 0) html += '<div class="sumrow"><span class="fee">容器代</span><span class="fee">' + yen(t.fee) + '</span></div>';
+  html += '<div class="sumrow total"><span>合計</span><span>' + yen(t.total) + '</span></div>';
+  html += '<div class="sumrow"><span>受け取り希望</span><span>' + document.getElementById("ctime").value + '</span></div>';
+  document.getElementById("doneSummary").innerHTML = html;
+  document.getElementById("checkout").classList.add("hidden");
+  document.getElementById("doneBox").classList.remove("hidden");
+  document.getElementById("cartbar").classList.add("hidden");
+  document.getElementById("doneBox").scrollIntoView({behavior:"smooth"});
+});
+
+renderMenu();
+fillTimes();
+refresh();
+</script>
 </body>
 </html>
