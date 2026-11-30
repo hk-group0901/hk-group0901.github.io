@@ -109,33 +109,31 @@ footer { text-align:center; color:#8d8676; font-size:12px; padding:0 16px 110px;
 <footer>辛麺屋 物語 -monogatari- 中町本店／都城市中町5-15 第二中元ビル1F／0986-36-5549</footer>
 
 <script>
-// 辛麺レギュラーの現在の価格（辛さ帯ごと）
-var BANDS = [
-{ label:"0辛", price:1080}, { label:"1〜5辛", price:1140},
-{ label:"6〜10辛", price:1190}, { label:"11〜15辛", price:1250},
-{ label:"16〜20辛", price:1300}, { label:"21〜25辛", price:1360},
-{ label:"26〜30辛", price:1410}, { label:"31〜35辛", price:1460},
-{ label:"36〜40辛", price:1510}, { label:"41〜45辛", price:1560},
-{ label:"46〜50辛", price:1610}
-];
+// 辛麺レギュラーの現在の価格（辛さは1つずつ選べる。価格は帯ごと）
+function priceFor(l){
+if(l === 0) return 1080;
+var t = [1140,1190,1250,1300,1360,1410,1460,1510,1560,1610];
+return t[Math.ceil(l/5) - 1];
+}
 var CONTAINER = 110;
 var SLOTS = ["11:00","11:30","12:00","12:30","13:00","13:30","14:00","14:30",
 "18:00","18:30","19:00","19:30","20:00","20:30","21:00","21:30","22:00"];
 var qty = 0;
 
 var bandEl = document.getElementById("band");
-BANDS.forEach(function(b, i){
+for(var L = 0; L <= 50; L++){
 var o = document.createElement("option");
-o.value = i; o.textContent = b.label + "（¥" + b.price.toLocaleString() + "）";
+o.value = L;
+o.textContent = L + "辛（¥" + priceFor(L).toLocaleString() + "）";
 bandEl.appendChild(o);
-});
+}
 var slotEl = document.getElementById("slot");
 SLOTS.forEach(function(s){
 var o = document.createElement("option");
 o.value = s; o.textContent = "12月30日 " + s;
 slotEl.appendChild(o);
 });
-function band(){ return BANDS[parseInt(bandEl.value, 10)];}
+function band(){ var l = parseInt(bandEl.value, 10); return { label: l + "辛", price: priceFor(l) };}
 function total(){ return (band().price + CONTAINER) * qty;}
 function refresh(){
 document.getElementById("qty").textContent = qty;
