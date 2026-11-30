@@ -3,173 +3,257 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>年越し辛麺 ご予約｜辛麺屋 物語（見本）</title>
+<title>年越し辛麺 ご予約｜辛麺屋 物語</title>
 <style>
-* { margin:0; padding:0; box-sizing:border-box;}
-body { font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif; background:#111; color:#f5f0e8; line-height:1.6;}
-.sample-strip { background:#e8c15a; color:#111; text-align:center; font-weight:700; font-size:13px; padding:6px 10px; letter-spacing:.1em;}
-header { text-align:center; padding:26px 16px 8px;}
-header.shop { color:#e8c15a; font-size:14px; letter-spacing:.15em;}
-header h1 { font-size:30px; margin:6px 0 2px;}
-header h1.red { color:#ff4b52;}
-header.sub { color:#cfc8ba; font-size:14px;}
-.hero { margin:14px 16px 0; border:1px solid #e8c15a; border-radius:12px; padding:16px; background:#1b1b1b;}
-.hero h2 { font-size:18px; color:#e8c15a; margin-bottom:6px;}
-.hero p { font-size:14px; color:#e8e2d5;}
-.hero.deadline { display:inline-block; margin-top:10px; background:#d21f26; color:#fff; font-weight:700; border-radius:999px; padding:4px 14px; font-size:14px;}
-main { padding:18px 16px 120px; max-width:640px; margin:0 auto;}
-.item { background:#1b1b1b; border:1px solid #333; border-radius:12px; padding:14px; margin-bottom:12px;}
-.item.name { font-size:17px; font-weight:700;}
-.item.desc { font-size:12.5px; color:#bdb5a4;}
-.row { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:12px;}
-.row.lab { font-size:14px; color:#cfc8ba;}
-.stepper { display:flex; align-items:center; gap:10px; flex-shrink:0;}
-.stepper button { width:38px; height:38px; border-radius:50%; border:1px solid #e8c15a; background:transparent; color:#e8c15a; font-size:20px; cursor:pointer;}
-.stepper.qty { font-size:18px; font-weight:700; min-width:24px; text-align:center;}
-.unit { font-size:15px;}
-.unit b { color:#e8c15a; font-size:18px;}
-h3.sec { font-size:16px; margin:22px 0 10px; color:#e8c15a;}
-label.f { display:block; font-size:13px; color:#cfc8ba; margin:12px 0 4px;}
-input, select, textarea { width:100%; padding:11px; border-radius:8px; border:1px solid #444; background:#222; color:#fff; font-size:16px;}
-select.inline { width:auto; min-width:190px;}
-.note { font-size:12.5px; color:#bdb5a4; margin-top:14px;}
-.cartbar { position:fixed; left:0; right:0; bottom:0; background:#1b1b1b; border-top:1px solid #e8c15a; padding:12px 16px; display:flex; justify-content:space-between; align-items:center;}
-.cartbar.total { font-size:18px; font-weight:700;}
-.cartbar.total small { display:block; font-size:11px; color:#bdb5a4; font-weight:400;}
-.cartbar button { background:#d21f26; color:#fff; border:none; font-size:16px; font-weight:700; border-radius:999px; padding:12px 26px; cursor:pointer;}
-.cartbar button:disabled { background:#555;}
-#done { display:none; text-align:center; padding:30px 16px 130px; max-width:640px; margin:0 auto;}
-#done h2 { color:#e8c15a; font-size:22px; margin-bottom:10px;}
-#done.msg { text-align:left; background:#1b1b1b; border:1px solid #333; border-radius:12px; padding:14px; font-size:14px; white-space:pre-wrap; margin:14px 0;}
-#done a.linebtn { display:inline-block; background:#06c755; color:#fff; font-weight:700; text-decoration:none; border-radius:999px; padding:14px 30px; font-size:16px;}
-footer { text-align:center; color:#8d8676; font-size:12px; padding:0 16px 110px;}
+:root{ --red:#d21f26; --gold:#e8c15a; --bg:#111; --card:#1c1c1c; --line:#333; --txt:#f5f0e8; --sub:#bdb4a4; }
+*{ margin:0; padding:0; box-sizing:border-box; }
+body{ background:var(--bg); color:var(--txt); font-family:"Hiragino Kaku Gothic ProN","Noto Sans CJK JP",sans-serif; padding-bottom:96px; }
+.sample{ background:repeating-linear-gradient(45deg,#000,#000 14px,#3a2f00 14px,#3a2f00 28px); color:#ffd94d; text-align:center; font-weight:700; font-size:13px; letter-spacing:.12em; padding:8px 4px; }
+header{ text-align:center; padding:26px 16px 6px; }
+header .en{ color:var(--red); letter-spacing:.28em; font-size:12px; font-weight:700; }
+header h1{ font-size:30px; margin-top:6px; }
+header h1 .gold{ color:var(--gold); }
+header p.shop{ color:var(--sub); font-size:13px; margin-top:4px; }
+.hero{ padding:14px 18px 4px; text-align:center; }
+.hero h2{ font-size:21px; line-height:1.5; }
+.hero h2 .red{ color:var(--red); }
+.hero p{ color:var(--sub); font-size:14px; line-height:1.8; margin-top:8px; }
+.hero p b{ color:var(--txt); }
+.wrap{ max-width:560px; margin:0 auto; padding:10px 14px 0; }
+h3.sec{ color:var(--gold); font-size:16px; margin:18px 2px 8px; }
+.card{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+.lb{ font-size:13px; font-weight:700; color:var(--sub); margin:14px 0 6px; }
+.lb:first-child{ margin-top:0; }
+.chips{ display:flex; flex-wrap:wrap; gap:8px; }
+.chip{ background:#262626; border:1.5px solid #3d3d3d; color:var(--txt); border-radius:10px; padding:10px 12px; font-size:14px; cursor:pointer; }
+.chip small{ display:block; font-size:11px; color:var(--sub); margin-top:2px; }
+.chip.on{ border-color:var(--red); background:#3a1414; font-weight:700; }
+.chip.on small{ color:#e8a0a0; }
+select, input[type=text], input[type=tel], textarea{ width:100%; background:#262626; border:1px solid #3d3d3d; border-radius:10px; color:var(--txt); font-size:16px; padding:12px; }
+.note{ font-size:12px; color:var(--sub); line-height:1.7; margin-top:6px; }
+.fixed{ background:#262626; border:1.5px solid var(--red); border-radius:10px; padding:10px 12px; font-size:14px; font-weight:700; }
+.fixed small{ display:block; font-weight:400; font-size:11px; color:var(--sub); margin-top:2px; }
+.row{ display:flex; justify-content:space-between; align-items:center; padding:8px 0; }
+.stepper{ display:flex; align-items:center; gap:14px; }
+.stepper button{ width:44px; height:44px; border-radius:50%; border:2px solid var(--gold); background:transparent; color:var(--gold); font-size:22px; cursor:pointer; }
+.stepper .n{ font-size:20px; font-weight:700; min-width:28px; text-align:center; }
+.unit{ font-size:20px; font-weight:800; color:var(--gold); }
+.unit small{ font-size:12px; color:var(--sub); font-weight:400; }
+.bar{ position:fixed; left:0; right:0; bottom:0; background:#000; border-top:2px solid var(--gold); padding:12px 16px; display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.bar .total{ font-size:18px; font-weight:800; }
+.bar button{ background:var(--red); color:#fff; border:none; border-radius:999px; font-size:16px; font-weight:700; padding:14px 22px; cursor:pointer; }
+.bar button:disabled{ background:#555; }
+#done{ display:none; background:#14280f; border:1px solid #3f6212; border-radius:14px; padding:16px; margin-top:16px; }
+#done h4{ color:#a3e635; margin-bottom:8px; }
+#done pre{ white-space:pre-wrap; font-size:14px; line-height:1.7; background:#0c1a08; border-radius:10px; padding:12px; }
+#done a{ display:block; text-align:center; background:#06c755; color:#fff; font-weight:700; border-radius:999px; padding:14px; margin-top:12px; text-decoration:none; }
+footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; padding:22px 16px 0; }
 </style>
 </head>
 <body>
-<div class="sample-strip">SAMPLE ― 見本ページ（実際の予約はまだ受け付けていません）</div>
+<div class="sample">SAMPLE ― 見本ページです</div>
 <header>
-<div class="shop">辛麺屋 物語 -monogatari- 中町本店</div>
-<h1><span class="red">年越し辛麺</span> ご予約</h1>
-<div class="sub">大晦日の夜は、おうちで辛麺。</div>
+<div class="en">NEW YEAR KARAMEN</div>
+<h1>年越し<span class="gold">辛麺</span> ご予約</h1>
+<p class="shop">辛麺屋 物語 中町本店｜都城市中町5-15 第二中元ビル1F</p>
 </header>
 
 <div class="hero">
-<h2>年越し辛麺（持ち帰り専用・予約制）</h2>
-<p>お店の味をご家庭で。麺とスープは別々に入っています。価格はお店と同じ、辛さで変わります。お受け取りは <b>12月30日（水）</b> の営業時間内、お支払いは受け取り時に現金・PayPayです。</p>
-<span class="deadline">予約締切：12月25日（金）</span>
+<h2>大晦日は、おうちで<span class="red">辛麺</span>。</h2>
+<p>お持ち帰りの形は<b>「麺別」のみ</b>です。麺とスープが別々に入っているので、家で湯がいて作ってください。価格はお店の現在の価格と同じです。<br>お受け取りは <b>12月30日（水）</b> の営業時間内、お支払いは受け取り時に現金・PayPayです。</p>
 </div>
 
-<main id="form-area">
-<h3 class="sec">辛さと個数を選ぶ（1つ＝1人前）</h3>
-<div class="item">
-<div class="name">年越し辛麺</div>
-<div class="desc">麺とスープは別々に入っています。辛さによって値段が変わります（お店の現在の価格と同じ）。別途、容器代110円／1つがかかります。</div>
-<div class="row">
-<span class="lab">辛さ</span>
-<select class="inline" id="band"></select>
+<div class="wrap">
+<h3 class="sec">内容を選ぶ（1つ＝1人前）</h3>
+<div class="card">
+<div class="lb">味</div>
+<div class="chips" id="flavor"></div>
+
+<div class="lb">辛さ</div>
+<select id="spice"></select>
+<p class="note">0辛 1,080円／1〜5辛 1,140円／6〜10辛 1,190円／11〜15辛 1,250円／16〜20辛 1,300円／21〜25辛 1,360円／26〜30辛 1,410円／以降5辛ごとに+50円（100辛まで・税込）※ハーフは別価格です</p>
+
+<div class="lb">お持ち帰りの形</div>
+<div class="fixed">麺別<small>家で湯がく（年越し辛麺は麺別のみです）</small></div>
+
+<div class="lb">麺の種類</div>
+<div class="chips" id="noodle"></div>
+
+<div class="lb">ニンニクの量</div>
+<div class="chips" id="garlic"></div>
+
+<div class="lb">麺の量</div>
+<div class="chips" id="size"></div>
+
+<div class="lb">具材・スープの量</div>
+<div class="chips" id="soup"></div>
+
+<div class="lb">トッピング（辛麺の中に入ります）</div>
+<div class="chips" id="tops"></div>
+
+<div class="row" style="margin-top:10px">
+<span>個数</span>
+<span class="stepper"><button id="minus" type="button">−</button><span class="n" id="qtyN">0</span><button id="plus" type="button">＋</button></span>
 </div>
 <div class="row">
-<span class="lab">個数</span>
-<div class="stepper">
-<button id="minus">−</button><span class="qty" id="qty">0</span><button id="plus">＋</button>
-</div>
-</div>
-<div class="row">
-<span class="lab">1つあたり</span>
-<span class="unit"><b id="unit">¥1,080</b> ＋容器代¥110</span>
+<span>1つあたり</span>
+<span class="unit" id="unitPrice">¥0 <small>＋容器代</small></span>
 </div>
 </div>
 
 <h3 class="sec">ご予約情報</h3>
-<label class="f">お名前</label>
-<input id="name" type="text" placeholder="例：神坂 春貴" autocomplete="name">
-<label class="f">電話番号</label>
-<input id="tel" type="tel" placeholder="例：090-0000-0000" autocomplete="tel">
-<label class="f">受け取り時間（12月30日）</label>
+<div class="card">
+<div class="lb">お名前</div>
+<input type="text" id="fName" placeholder="例：神坂 春貴">
+<div class="lb">電話番号</div>
+<input type="tel" id="fTel" placeholder="例：090-0000-0000">
+<div class="lb">受け取り時間（12月30日）</div>
 <select id="slot"></select>
-<label class="f">備考</label>
-<textarea id="memo" rows="2" placeholder="ご希望があればどうぞ"></textarea>
-
-<p class="note">※ ご予約は公式LINEに送信して完了です。お店から確認の返信が届きます。<br>※ 12月31日・1月1日は店休日のため、受け取りは12月30日のみです。</p>
-</main>
-
+<div class="lb">備考（任意）</div>
+<input type="text" id="fMemo" placeholder="例：辛さ控えめ希望 など">
 <div id="done">
-<h2>ご予約内容ができました</h2>
-<p>下のボタンから公式LINEを開くと、この内容がそのまま送れます。</p>
-<div class="msg" id="msg-preview"></div>
-<a class="linebtn" id="line-link" href="#" target="_blank" rel="noopener">LINEで予約を送る</a>
-<p class="note">（見本ページのため、実際には送信されません）</p>
+<h4>予約内容ができました</h4>
+<pre id="doneText"></pre>
+<a id="lineBtn" href="#" target="_blank" rel="noopener">この内容を公式LINEで送る</a>
+<p class="note">ボタンを押すと公式LINEのトークが開き、内容が入力された状態になります。そのまま送信してください。お店から確認の返信が来たら予約確定です。</p>
+</div>
+</div>
 </div>
 
-<div class="cartbar" id="cartbar">
-<div class="total">合計 <span id="total">¥0</span><small id="breakdown"></small></div>
-<button id="submit" disabled>予約内容を作る</button>
-</div>
+<footer>
+辛麺屋 物語 中町本店<br>
+都城市中町5-15 第二中元ビル1F｜TEL 0986-36-5549<br>
+予約締切：12月25日（金）｜お受け取り：12月30日（水）のみ<br>
+※これは見本ページです。価格はお店の現在の価格をもとにしています。
+</footer>
 
-<footer>辛麺屋 物語 -monogatari- 中町本店／都城市中町5-15 第二中元ビル1F／0986-36-5549</footer>
+<div class="bar">
+<div class="total">合計 <span id="grandTotal">¥0</span></div>
+<button id="submitBtn" type="button">予約内容を作る</button>
+</div>
 
 <script>
-// 辛麺レギュラーの現在の価格（辛さは1つずつ選べる。価格は帯ごと）
-function priceFor(l){
-if(l === 0) return 1080;
-var t = [1140,1190,1250,1300,1360,1410,1460,1510,1560,1610];
-return t[Math.ceil(l/5) - 1];
-}
+// 辛さ帯ごとの価格（お店の現在の価格）band: 0=0辛, 1=1〜5辛, 2=6〜10辛, ... 20=96〜100辛
+var REG  = [1080,1140,1190,1250,1300,1360,1410,1460,1510,1560,1610,1660,1710,1760,1810,1860,1910,1960,2010,2060,2110];
+var HALF = [ 940, 990,1040,1090,1140,1190,1250,1300,1350,1400,1450,1500,1550,1600,1650,1700,1750,1800,1850,1900,1950];
 var CONTAINER = 110;
 var SLOTS = ["11:00","11:30","12:00","12:30","13:00","13:30","14:00","14:30",
 "18:00","18:30","19:00","19:30","20:00","20:30","21:00","21:30","22:00"];
-var qty = 0;
+var FLAVORS = [ {n:"辛麺", p:0}, {n:"トマト辛麺", p:170}, {n:"みそ辛麺", p:170} ];
+var NOODLES = [ "こんにゃく麺", "中華冷麺", "うどん麺", "ご飯" ];
+var GARLICS = [ {n:"抜き", p:0}, {n:"少なめ", p:0}, {n:"半分", p:0}, {n:"普通", p:0}, {n:"増量", p:220} ];
+var SIZES   = [ {n:"ハーフ", p:0}, {n:"レギュラー", p:0}, {n:"大盛り", p:110} ];
+var SOUPS   = [ {n:"ふつう", p:0}, {n:"デカどんぶり", p:330, d:"卵・ミンチ・スープ1.5倍"} ];
+var TOPS = [
+ {n:"バジルピューレ", p:110, c:60}, {n:"チーズ", p:220, c:60},
+ {n:"高菜", p:220, c:0}, {n:"とき卵", p:220, c:0},
+ {n:"ニラ増量", p:220, c:0}, {n:"ミンチ増量", p:280, c:0},
+ {n:"メンマ", p:220, c:0}, {n:"水餃子", p:220, c:0},
+ {n:"焼き茄子", p:280, c:0}
+];
+var st = { flavor:0, spice:5, noodle:0, garlic:3, size:1, soup:0, tops:{}, qty:0 };
 
-var bandEl = document.getElementById("band");
-for(var L = 0; L <= 50; L++){
-var o = document.createElement("option");
-o.value = L;
-o.textContent = L + "辛（¥" + priceFor(L).toLocaleString() + "）";
-bandEl.appendChild(o);
+function bandIdx(l){ return l === 0 ? 0 : Math.ceil(l / 5); }
+function basePrice(){
+  var t = st.size === 0 ? HALF : REG;
+  return t[bandIdx(st.spice)];
 }
+function topsPrice(){ var s = 0; TOPS.forEach(function(t, i){ if(st.tops[i]) s += t.p; }); return s; }
+function topsContainer(){ var s = 0; TOPS.forEach(function(t, i){ if(st.tops[i]) s += t.c; }); return s; }
+function unitPrice(){
+  return basePrice() + FLAVORS[st.flavor].p + GARLICS[st.garlic].p + SIZES[st.size].p + SOUPS[st.soup].p + topsPrice();
+}
+function containerPrice(){ return CONTAINER + topsContainer(); }
+function yen(n){ return "¥" + n.toLocaleString(); }
+
+function chipGroup(elId, items, key, labelFn){
+  var el = document.getElementById(elId);
+  items.forEach(function(it, i){
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "chip" + (st[key] === i ? " on" : "");
+    b.innerHTML = labelFn(it);
+    b.addEventListener("click", function(){ st[key] = i; render(); });
+    el.appendChild(b);
+  });
+}
+function priceLabel(it){ return it.n + (it.p ? "<small>+" + it.p + "円</small>" : ""); }
+
+chipGroup("flavor", FLAVORS, "flavor", priceLabel);
+chipGroup("noodle", NOODLES.map(function(n){ return {n:n, p:0}; }), "noodle", function(it){ return it.n; });
+chipGroup("garlic", GARLICS, "garlic", priceLabel);
+chipGroup("size", SIZES, "size", function(it){ return it.n + (it.p ? "<small>+" + it.p + "円</small>" : (it.n === "レギュラー" ? "<small>ふつう</small>" : "")); });
+chipGroup("soup", SOUPS, "soup", function(it){ return it.n + (it.d ? "<small>" + it.d + " +330円</small>" : ""); });
+
+var topsEl = document.getElementById("tops");
+TOPS.forEach(function(t, i){
+  var b = document.createElement("button");
+  b.type = "button"; b.className = "chip"; b.dataset.i = i;
+  b.innerHTML = t.n + "<small>+" + t.p + "円" + (t.c ? "・容器+" + t.c + "円" : "") + "</small>";
+  b.addEventListener("click", function(){ st.tops[i] = !st.tops[i]; render(); });
+  topsEl.appendChild(b);
+});
+
+var spiceEl = document.getElementById("spice");
+for(var L = 0; L <= 100; L++){
+  var o = document.createElement("option");
+  o.value = L; o.textContent = L + "辛";
+  if(L === st.spice) o.selected = true;
+  spiceEl.appendChild(o);
+}
+spiceEl.addEventListener("change", function(){ st.spice = parseInt(spiceEl.value, 10); render(); });
+
 var slotEl = document.getElementById("slot");
 SLOTS.forEach(function(s){
-var o = document.createElement("option");
-o.value = s; o.textContent = "12月30日 " + s;
-slotEl.appendChild(o);
+  var o = document.createElement("option");
+  o.value = s; o.textContent = "12月30日 " + s;
+  slotEl.appendChild(o);
 });
-function band(){ var l = parseInt(bandEl.value, 10); return { label: l + "辛", price: priceFor(l) };}
-function total(){ return (band().price + CONTAINER) * qty;}
-function refresh(){
-document.getElementById("qty").textContent = qty;
-document.getElementById("unit").textContent = "¥" + band().price.toLocaleString();
-document.getElementById("total").textContent = "¥" + total().toLocaleString();
-document.getElementById("breakdown").textContent = qty > 0
-? "（辛麺¥" + (band().price*qty).toLocaleString() + "＋容器代¥" + (CONTAINER*qty).toLocaleString() + "）": "";
-document.getElementById("submit").disabled = qty === 0;
+
+document.getElementById("plus").addEventListener("click", function(){ if(st.qty < 20) st.qty++; render(); });
+document.getElementById("minus").addEventListener("click", function(){ if(st.qty > 0) st.qty--; render(); });
+
+function markChips(elId, key){
+  var el = document.getElementById(elId);
+  for(var i = 0; i < el.children.length; i++) el.children[i].classList.toggle("on", st[key] === i);
 }
-document.getElementById("plus").addEventListener("click", function(){ qty++; refresh();});
-document.getElementById("minus").addEventListener("click", function(){ qty = Math.max(0, qty-1); refresh();});
-bandEl.addEventListener("change", refresh);
-document.getElementById("submit").addEventListener("click", function(){
-var name = document.getElementById("name").value.trim();
-var tel = document.getElementById("tel").value.trim();
-if(!name ||!tel){ alert("お名前と電話番号を入力してください"); return;}
-var b = band();
-var lines = ["",
-"年越し辛麺（" + b.label + "）× " + qty,
-"辛麺 ¥" + (b.price*qty).toLocaleString() + "／容器代 ¥" + (CONTAINER*qty).toLocaleString(),
-"合計 ¥" + total().toLocaleString(),
-"受取：12月30日 " + slotEl.value,
-"名前：" + name,
-"電話：" + tel];
-var memo = document.getElementById("memo").value.trim();
-if(memo) lines.push("備考：" + memo);
-var msg = lines.join("\n");
-document.getElementById("msg-preview").textContent = msg;
-document.getElementById("line-link").href =
-"https://line.me/R/oaMessage/@557ayhxg/?" + encodeURIComponent(msg);
-document.getElementById("form-area").style.display = "none";
-document.getElementById("cartbar").style.display = "none";
-document.getElementById("done").style.display = "block";
-window.scrollTo(0,0);
+function render(){
+  markChips("flavor", "flavor"); markChips("noodle", "noodle");
+  markChips("garlic", "garlic"); markChips("size", "size"); markChips("soup", "soup");
+  for(var i = 0; i < topsEl.children.length; i++) topsEl.children[i].classList.toggle("on", !!st.tops[i]);
+  document.getElementById("qtyN").textContent = st.qty;
+  document.getElementById("unitPrice").innerHTML = yen(unitPrice()) + " <small>＋容器代" + yen(containerPrice()) + "</small>";
+  document.getElementById("grandTotal").textContent = yen((unitPrice() + containerPrice()) * st.qty);
+  document.getElementById("submitBtn").disabled = st.qty === 0;
+}
+render();
+
+document.getElementById("submitBtn").addEventListener("click", function(){
+  var name = document.getElementById("fName").value.trim();
+  var tel = document.getElementById("fTel").value.trim();
+  var memo = document.getElementById("fMemo").value.trim();
+  if(st.qty === 0){ alert("個数を選んでください"); return; }
+  if(!name){ alert("お名前を入れてください"); return; }
+  if(!tel){ alert("電話番号を入れてください"); return; }
+  var topsList = [];
+  TOPS.forEach(function(t, i){ if(st.tops[i]) topsList.push(t.n); });
+  var goods = unitPrice() * st.qty, cont = containerPrice() * st.qty;
+  var lines = [];
+  lines.push("【年越し辛麺のご予約】");
+  lines.push("・" + FLAVORS[st.flavor].n + "（" + st.spice + "辛）× " + st.qty);
+  lines.push("　麺：" + NOODLES[st.noodle] + "／ニンニク：" + GARLICS[st.garlic].n + "／麺の量：" + SIZES[st.size].n + "／具材・スープ：" + SOUPS[st.soup].n);
+  lines.push("　トッピング：" + (topsList.length ? topsList.join("、") : "なし"));
+  lines.push("・商品 " + yen(goods) + "／容器代 " + yen(cont) + "／合計 " + yen(goods + cont));
+  lines.push("・お受け取り：12月30日 " + slotEl.value + "（麺別）");
+  lines.push("・お名前：" + name);
+  lines.push("・電話：" + tel);
+  if(memo) lines.push("・備考：" + memo);
+  var text = lines.join("\n");
+  document.getElementById("doneText").textContent = text;
+  document.getElementById("lineBtn").href = "https://line.me/R/oaMessage/@557ayhxg/?" + encodeURIComponent(text);
+  var d = document.getElementById("done");
+  d.style.display = "block";
+  d.scrollIntoView({ behavior:"smooth", block:"center" });
 });
-refresh();
 </script>
 </body>
 </html>
