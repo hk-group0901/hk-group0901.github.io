@@ -54,16 +54,16 @@ footer { text-align:center; color:#8d8676; font-size:12px; padding:0 16px 110px;
 </header>
 
 <div class="hero">
-<h2>年越し辛麺キット（持ち帰り専用・予約制）</h2>
-<p>お店の味をご家庭で。麺とスープのセットです。価格はお店と同じ、辛さで変わります。お受け取りは <b>12月30日（水）</b> の営業時間内、お支払いは受け取り時に現金・PayPayです。</p>
+<h2>年越し辛麺（持ち帰り専用・予約制）</h2>
+<p>お店の味をご家庭で。麺とスープは別々に入っています。価格はお店と同じ、辛さで変わります。お受け取りは <b>12月30日（水）</b> の営業時間内、お支払いは受け取り時に現金・PayPayです。</p>
 <span class="deadline">予約締切：12月25日（金）</span>
 </div>
 
 <main id="form-area">
-<h3 class="sec">キットを選ぶ（1セット＝1人前）</h3>
+<h3 class="sec">辛さと個数を選ぶ（1つ＝1人前）</h3>
 <div class="item">
-<div class="name">年越し辛麺キット</div>
-<div class="desc">麺とスープのセット。辛さによって値段が変わります（お店の現在の価格と同じ）。別途、容器代110円／セットがかかります。</div>
+<div class="name">年越し辛麺</div>
+<div class="desc">麺とスープは別々に入っています。辛さによって値段が変わります（お店の現在の価格と同じ）。別途、容器代110円／1つがかかります。</div>
 <div class="row">
 <span class="lab">辛さ</span>
 <select class="inline" id="band"></select>
@@ -75,7 +75,7 @@ footer { text-align:center; color:#8d8676; font-size:12px; padding:0 16px 110px;
 </div>
 </div>
 <div class="row">
-<span class="lab">1セット</span>
+<span class="lab">1つあたり</span>
 <span class="unit"><b id="unit">¥1,080</b> ＋容器代¥110</span>
 </div>
 </div>
@@ -142,7 +142,7 @@ document.getElementById("qty").textContent = qty;
 document.getElementById("unit").textContent = "¥" + band().price.toLocaleString();
 document.getElementById("total").textContent = "¥" + total().toLocaleString();
 document.getElementById("breakdown").textContent = qty > 0
-? "（キット¥" + (band().price*qty).toLocaleString() + "＋容器代¥" + (CONTAINER*qty).toLocaleString() + "）": "";
+? "（辛麺¥" + (band().price*qty).toLocaleString() + "＋容器代¥" + (CONTAINER*qty).toLocaleString() + "）": "";
 document.getElementById("submit").disabled = qty === 0;
 }
 document.getElementById("plus").addEventListener("click", function(){ qty++; refresh();});
@@ -154,8 +154,8 @@ var tel = document.getElementById("tel").value.trim();
 if(!name ||!tel){ alert("お名前と電話番号を入力してください"); return;}
 var b = band();
 var lines = ["",
-"年越し辛麺キット（" + b.label + "）× " + qty,
-"キット ¥" + (b.price*qty).toLocaleString() + "／容器代 ¥" + (CONTAINER*qty).toLocaleString(),
+"年越し辛麺（" + b.label + "）× " + qty,
+"辛麺 ¥" + (b.price*qty).toLocaleString() + "／容器代 ¥" + (CONTAINER*qty).toLocaleString(),
 "合計 ¥" + total().toLocaleString(),
 "受取：12月30日 " + slotEl.value,
 "名前：" + name,
