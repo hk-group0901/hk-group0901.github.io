@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>麺屋つぐみ テイクアウト｜都城市上町</title>
+<meta name="description" content="麺屋つぐみ（都城市上町・千日通り）のテイクアウトページ見本。濃厚魚介豚骨つけ麺、味噌ラーメン、ラーメンをお持ち帰り。">
+<style>
+  :root{
+    --ink:#22201d; --sub:#6f6a61; --red:#b3271e; --red-dark:#8f1d16;
+    --bg:#faf7f2; --card:#ffffff; --line:#e7e0d4; --gold:#c9a24b;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;}
+  .sample-badge{position:fixed;top:10px;right:10px;z-index:50;background:rgba(34,32,29,.85);color:#fff;font-size:11px;letter-spacing:.15em;padding:5px 12px;border-radius:999px;}
+  header{background:var(--ink);color:#fff;text-align:center;padding:14px 16px 12px;}
+  header .shopname{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:15px;letter-spacing:.5em;text-indent:.5em;}
+  header .shopname b{color:var(--gold);font-weight:600;}
+  .hero{position:relative;}
+  .hero img{width:100%;height:300px;object-fit:cover;display:block;}
+  .hero .hero-text{position:absolute;left:0;right:0;bottom:0;padding:38px 20px 18px;background:linear-gradient(transparent,rgba(0,0,0,.72));color:#fff;}
+  .hero h1{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:27px;letter-spacing:.12em;line-height:1.35;}
+  .hero p{font-size:13px;opacity:.92;margin-top:4px;}
+  .wrap{max-width:640px;margin:0 auto;padding:0 16px 40px;}
+  .cta{display:flex;gap:10px;margin:18px 0 4px;}
+  .cta a{flex:1;text-align:center;text-decoration:none;font-weight:700;font-size:15px;padding:14px 6px;border-radius:10px;}
+  .cta .tel{background:var(--red);color:#fff;box-shadow:0 4px 14px rgba(179,39,30,.35);}
+  .cta .ig{background:#fff;color:var(--ink);border:1.5px solid var(--ink);}
+  .note{font-size:12px;color:var(--sub);text-align:center;margin-top:8px;}
+  h2{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:20px;letter-spacing:.14em;margin:30px 0 6px;padding-left:10px;border-left:4px solid var(--red);}
+  h2 + .lead{font-size:13px;color:var(--sub);margin-bottom:12px;}
+  .cards{display:grid;gap:14px;}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;}
+  .card img{width:100%;height:190px;object-fit:cover;display:block;}
+  .card .body{padding:12px 16px 14px;}
+  .card .name{font-weight:700;font-size:17px;display:flex;justify-content:space-between;align-items:baseline;gap:8px;}
+  .card .price{color:var(--red);font-size:18px;white-space:nowrap;}
+  .card .desc{font-size:13px;color:var(--sub);margin-top:4px;}
+  .limit{display:inline-block;background:var(--red);color:#fff;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:2px;}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;}
+  table td{padding:11px 16px;font-size:15px;border-bottom:1px solid var(--line);}
+  table tr:last-child td{border-bottom:none;}
+  table td.p{text-align:right;font-weight:700;white-space:nowrap;}
+  table .cat td{background:#f3eee4;font-weight:700;font-size:13px;letter-spacing:.12em;color:#57503f;padding:8px 16px;}
+  .steps{display:grid;gap:10px;}
+  .step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;display:flex;gap:12px;align-items:flex-start;}
+  .step .num{background:var(--red);color:#fff;font-weight:700;width:26px;height:26px;border-radius:50%;text-align:center;line-height:26px;flex:none;font-size:14px;}
+  .step b{display:block;font-size:15px;}
+  .step span{font-size:13px;color:var(--sub);}
+  .info{background:var(--ink);color:#eee;border-radius:14px;padding:20px;margin-top:30px;}
+  .info h2{border-left-color:var(--gold);color:#fff;margin-top:0;}
+  .info dl{display:grid;grid-template-columns:86px 1fr;gap:6px 10px;font-size:14px;}
+  .info dt{color:#bdb5a4;}
+  .info a{color:#ffd98a;}
+  footer{text-align:center;font-size:11px;color:var(--sub);padding:22px 16px 30px;}
+</style>
+</head>
+<body>
+<div class="sample-badge">SAMPLE ― 見本ページ</div>
+
+<header>
+  <div class="shopname">麺屋 <b>つぐみ</b></div>
+</header>
+
+<div class="hero">
+  <img src="https://miyazakimountain.net/wp-content/uploads/2026/08/tsugumi-eyecatch-proposal-A-860x484.jpg" alt="麺屋つぐみのラーメン">
+  <div class="hero-text">
+    <h1>お店の味を、<br>そのままお持ち帰り。</h1>
+    <p>麺屋つぐみ テイクアウト ― 都城市上町・千日通り</p>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="cta">
+    <a class="tel" href="tel:0986771297">電話で注文する<br><span style="font-size:12px;font-weight:400;">0986-77-1297</span></a>
+    <a class="ig" href="https://www.instagram.com/menya.tsugumi/" target="_blank" rel="noopener">Instagram<br><span style="font-size:12px;font-weight:400;">@menya.tsugumi</span></a>
+  </div>
+  <p class="note">ご注文はお電話で承ります。できあがり時間に合わせてご来店ください。</p>
+
+  <h2>おすすめ</h2>
+  <p class="lead">大阪で10年修行した店主の、素材に妥協しない一杯。</p>
+  <div class="cards">
+    <div class="card">
+      <img src="https://miyazakimountain.net/wp-content/uploads/2026/08/0G6A4766.jpg" alt="濃厚魚介豚骨つけ麺">
+      <div class="body">
+        <div class="name"><span>濃厚魚介豚骨つけ麺<span class="limit">1日10食限定</span></span><span class="price">¥1,100</span></div>
+        <p class="desc">鰹の香りが立つ高濃度のつけ汁に、太麺がよく絡みます。よく冷やした麺とあつあつのスープでどうぞ（温かい麺への変更も可）。麺大盛り +¥250。</p>
+      </div>
+    </div>
+    <div class="card">
+      <img src="https://miyazakimountain.net/wp-content/uploads/2026/08/0G6A4762.jpg" alt="味噌ラーメン">
+      <div class="body">
+        <div class="name"><span>味噌ラーメン</span><span class="price">¥920</span></div>
+        <p class="desc">豚骨ベースに味噌のコク。濃厚味噌が味玉にもしみしみで、リピーターの多い一杯です。</p>
+      </div>
+    </div>
+  </div>
+
+  <h2>メニュー</h2>
+  <p class="lead">価格は税込。麺の固さはご注文時に選べます。</p>
+  <table>
+    <tr class="cat"><td colspan="2">ラーメン</td></tr>
+    <tr><td>ラーメン</td><td class="p">¥870</td></tr>
+    <tr><td>味噌ラーメン</td><td class="p">¥920</td></tr>
+    <tr><td>濃厚魚介豚骨つけ麺（10食限定）</td><td class="p">¥1,100</td></tr>
+    <tr><td>チャーシューメン</td><td class="p">¥1,370</td></tr>
+    <tr><td>味噌チャーシューメン</td><td class="p">¥1,420</td></tr>
+    <tr class="cat"><td colspan="2">トッピング・追加</td></tr>
+    <tr><td>味玉</td><td class="p">¥150</td></tr>
+    <tr><td>麺大盛り</td><td class="p">¥250</td></tr>
+    <tr><td>替え玉（つけ麺は不可）</td><td class="p">¥200</td></tr>
+    <tr class="cat"><td colspan="2">セット・一品</td></tr>
+    <tr><td>餃子セット（ライス・餃子3個・キムチ・高菜）</td><td class="p">¥400</td></tr>
+    <tr><td>ライスセット（ライス・キムチ・高菜）</td><td class="p">¥200</td></tr>
+    <tr><td>チャーシューへた丼セット</td><td class="p">¥450</td></tr>
+    <tr><td>5品盛り合わせ（チャーシュー・味もやし・キムチ・味玉・メンマ）</td><td class="p">¥1,100</td></tr>
+    <tr><td>学割ライス（学生限定・ライス大盛り無料）</td><td class="p">¥100</td></tr>
+    <tr class="cat"><td colspan="2">ドリンク</td></tr>
+    <tr><td>アサヒ瓶ビール（小）</td><td class="p">¥550</td></tr>
+    <tr><td>レモンサワー</td><td class="p">¥450</td></tr>
+    <tr><td>焼酎 霧島（限定）</td><td class="p">¥400</td></tr>
+    <tr><td>コーラ（瓶）／ウーロン茶（瓶）</td><td class="p">各¥300</td></tr>
+  </table>
+  <p class="note">※ラーメンのスープと麺は別容器でお渡しします。お早めにお召し上がりください。</p>
+
+  <h2>ご注文の流れ</h2>
+  <div class="steps">
+    <div class="step"><div class="num">1</div><div><b>お電話で注文</b><span>0986-77-1297 へ、品目と受け取り時間をお伝えください。</span></div></div>
+    <div class="step"><div class="num">2</div><div><b>ご来店・お支払い</b><span>できあがり時間に合わせてご来店ください。お支払いは現金のみです。</span></div></div>
+    <div class="step"><div class="num">3</div><div><b>お持ち帰り</b><span>スープと麺は別容器。ご自宅で温めてお召し上がりください。</span></div></div>
+  </div>
+
+  <div class="info">
+    <h2>店舗情報</h2>
+    <dl>
+      <dt>住所</dt><dd>宮崎県都城市上町4-8（千日通り）</dd>
+      <dt>電話</dt><dd><a href="tel:0986771297">0986-77-1297</a></dd>
+      <dt>営業時間</dt><dd>11:00〜20:30（L.O. 20:00）</dd>
+      <dt>定休日</dt><dd>日曜日</dd>
+      <dt>席数</dt><dd>16席（カウンター6席・テーブル10席）</dd>
+      <dt>駐車場</dt><dd>店舗横 1台</dd>
+      <dt>Instagram</dt><dd><a href="https://www.instagram.com/menya.tsugumi/" target="_blank" rel="noopener">@menya.tsugumi</a></dd>
+    </dl>
+  </div>
+</div>
+
+<footer>
+  麺屋つぐみ ― このページはテイクアウトページの見本（サンプル）です。<br>
+  メニュー・価格は公開情報（2026年4月時点）をもとに作成しています。
+</footer>
+</body>
+</html>
