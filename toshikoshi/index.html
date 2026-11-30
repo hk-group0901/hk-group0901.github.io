@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>年越し辛麺 ご予約｜辛麺屋 物語（見本）</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box;}
+body { font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif; background:#111; color:#f5f0e8; line-height:1.6;}
+.sample-strip { background:#e8c15a; color:#111; text-align:center; font-weight:700; font-size:13px; padding:6px 10px; letter-spacing:.1em;}
+header { text-align:center; padding:26px 16px 8px;}
+header.shop { color:#e8c15a; font-size:14px; letter-spacing:.15em;}
+header h1 { font-size:30px; margin:6px 0 2px;}
+header h1.red { color:#ff4b52;}
+header.sub { color:#cfc8ba; font-size:14px;}
+.hero { margin:14px 16px 0; border:1px solid #e8c15a; border-radius:12px; padding:16px; background:#1b1b1b;}
+.hero h2 { font-size:18px; color:#e8c15a; margin-bottom:6px;}
+.hero p { font-size:14px; color:#e8e2d5;}
+.hero.deadline { display:inline-block; margin-top:10px; background:#d21f26; color:#fff; font-weight:700; border-radius:999px; padding:4px 14px; font-size:14px;}
+main { padding:18px 16px 120px; max-width:640px; margin:0 auto;}
+.item { display:flex; justify-content:space-between; align-items:center; gap:12px; background:#1b1b1b; border:1px solid #333; border-radius:12px; padding:14px; margin-bottom:12px;}
+.item.name { font-size:17px; font-weight:700;}
+.item.desc { font-size:12.5px; color:#bdb5a4;}
+.item.price { color:#e8c15a; font-weight:700; margin-top:2px;}
+.stepper { display:flex; align-items:center; gap:10px; flex-shrink:0;}
+.stepper button { width:38px; height:38px; border-radius:50%; border:1px solid #e8c15a; background:transparent; color:#e8c15a; font-size:20px; cursor:pointer;}
+.stepper.qty { font-size:18px; font-weight:700; min-width:24px; text-align:center;}
+h3.sec { font-size:16px; margin:22px 0 10px; color:#e8c15a;}
+label.f { display:block; font-size:13px; color:#cfc8ba; margin:12px 0 4px;}
+input, select, textarea { width:100%; padding:11px; border-radius:8px; border:1px solid #444; background:#222; color:#fff; font-size:16px;}
+.note { font-size:12.5px; color:#bdb5a4; margin-top:14px;}
+.cartbar { position:fixed; left:0; right:0; bottom:0; background:#1b1b1b; border-top:1px solid #e8c15a; padding:12px 16px; display:flex; justify-content:space-between; align-items:center;}
+.cartbar.total { font-size:18px; font-weight:700;}
+.cartbar button { background:#d21f26; color:#fff; border:none; font-size:16px; font-weight:700; border-radius:999px; padding:12px 26px; cursor:pointer;}
+.cartbar button:disabled { background:#555;}
+#done { display:none; text-align:center; padding:30px 16px 130px; max-width:640px; margin:0 auto;}
+#done h2 { color:#e8c15a; font-size:22px; margin-bottom:10px;}
+#done.msg { text-align:left; background:#1b1b1b; border:1px solid #333; border-radius:12px; padding:14px; font-size:14px; white-space:pre-wrap; margin:14px 0;}
+#done a.linebtn { display:inline-block; background:#06c755; color:#fff; font-weight:700; text-decoration:none; border-radius:999px; padding:14px 30px; font-size:16px;}
+footer { text-align:center; color:#8d8676; font-size:12px; padding:0 16px 110px;}
+</style>
+</head>
+<body>
+<div class="sample-strip">SAMPLE ― 見本ページ（実際の予約はまだ受け付けていません）</div>
+<header>
+<div class="shop">辛麺屋 物語 -monogatari- 中町本店</div>
+<h1><span class="red">年越し辛麺</span> ご予約</h1>
+<div class="sub">大晦日の夜は、おうちで辛麺。</div>
+</header>
+
+<div class="hero">
+<h2>年越し辛麺キット（持ち帰り専用・予約制）</h2>
+<p>お店の味をご家庭で。麺・スープ・具材のセットです。作り方は簡単、鍋で温めて麺を入れるだけ。お受け取りは <b>12月30日（水）</b> の営業時間内、お支払いは受け取り時に現金・PayPayです。</p>
+<span class="deadline">予約締切：12月25日（金）</span>
+</div>
+
+<main id="form-area">
+<h3 class="sec">キットを選ぶ</h3>
+<div id="items"></div>
+
+<h3 class="sec">ご予約情報</h3>
+<label class="f">お名前</label>
+<input id="name" type="text" placeholder="例：神坂 春貴" autocomplete="name">
+<label class="f">電話番号</label>
+<input id="tel" type="tel" placeholder="例：090-0000-0000" autocomplete="tel">
+<label class="f">受け取り時間（12月30日）</label>
+<select id="slot"></select>
+<label class="f">備考（辛さの希望など）</label>
+<textarea id="memo" rows="2" placeholder="例：辛さはレギュラーでお願いします"></textarea>
+
+<p class="note">※ ご予約は公式LINEに送信して完了です。お店から確認の返信が届きます。<br>※ 12月31日・1月1日は店休日のため、受け取りは12月30日のみです。</p>
+</main>
+
+<div id="done">
+<h2>ご予約内容ができました</h2>
+<p>下のボタンから公式LINEを開くと、この内容がそのまま送れます。</p>
+<div class="msg" id="msg-preview"></div>
+<a class="linebtn" id="line-link" href="#" target="_blank" rel="noopener">LINEで予約を送る</a>
+<p class="note">（見本ページのため、実際には送信されません）</p>
+</div>
+
+<div class="cartbar" id="cartbar">
+<div class="total">合計 <span id="total">¥0</span></div>
+<button id="submit" disabled>予約内容を作る</button>
+</div>
+
+<footer>辛麺屋 物語 -monogatari- 中町本店／都城市中町5-15 第二中元ビル1F／0986-36-5549</footer>
+
+<script>
+var ITEMS = [
+{ id:"kit1", name:"年越し辛麺キット 1人前", desc:"麺・スープ・具材のセット", price:1200},
+{ id:"kit2", name:"年越し辛麺キット 2人前", desc:"麺・スープ・具材のセット（2人前）", price:2300}
+];
+var SLOTS = ["11:00","11:30","12:00","12:30","13:00","13:30","14:00","14:30",
+"18:00","18:30","19:00","19:30","20:00","20:30","21:00","21:30","22:00"];
+var qty = { kit1:0, kit2:0};
+
+var itemsEl = document.getElementById("items");
+ITEMS.forEach(function(it){
+var div = document.createElement("div");
+div.className = "item";
+div.innerHTML = '<div><div class="name">'+it.name+'</div><div class="desc">'+it.desc+'</div><div class="price">¥'+it.price.toLocaleString()+'</div></div>'
++ '<div class="stepper"><button data-id="'+it.id+'" data-d="-1">−</button><span class="qty" id="q-'+it.id+'">0</span><button data-id="'+it.id+'" data-d="1">＋</button></div>';
+itemsEl.appendChild(div);
+});
+var slotEl = document.getElementById("slot");
+SLOTS.forEach(function(s){
+var o = document.createElement("option");
+o.value = s; o.textContent = "12月30日 " + s;
+slotEl.appendChild(o);
+});
+function total(){
+return ITEMS.reduce(function(sum,it){ return sum + qty[it.id]*it.price;}, 0);
+}
+function refresh(){
+document.getElementById("total").textContent = "¥" + total().toLocaleString();
+document.getElementById("submit").disabled = total() === 0;
+}
+itemsEl.addEventListener("click", function(e){
+var b = e.target.closest("button"); if(!b) return;
+var id = b.getAttribute("data-id"), d = parseInt(b.getAttribute("data-d"),10);
+qty[id] = Math.max(0, qty[id] + d);
+document.getElementById("q-"+id).textContent = qty[id];
+refresh();
+});
+document.getElementById("submit").addEventListener("click", function(){
+var name = document.getElementById("name").value.trim();
+var tel = document.getElementById("tel").value.trim();
+if(!name ||!tel){ alert("お名前と電話番号を入力してください"); return;}
+var lines = [""];
+ITEMS.forEach(function(it){
+if(qty[it.id] > 0) lines.push(it.name + " × " + qty[it.id]);
+});
+lines.push("合計 ¥" + total().toLocaleString());
+lines.push("受取：12月30日 " + slotEl.value);
+lines.push("名前：" + name);
+lines.push("電話：" + tel);
+var memo = document.getElementById("memo").value.trim();
+if(memo) lines.push("備考：" + memo);
+var msg = lines.join("\n");
+document.getElementById("msg-preview").textContent = msg;
+document.getElementById("line-link").href =
+"https://line.me/R/oaMessage/@557ayhxg/?" + encodeURIComponent(msg);
+document.getElementById("form-area").style.display = "none";
+document.getElementById("cartbar").style.display = "none";
+document.getElementById("done").style.display = "block";
+window.scrollTo(0,0);
+});
+refresh();
+</script>
+</body>
+</html>
