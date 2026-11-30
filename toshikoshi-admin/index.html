@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>年越し辛麺 予約名簿｜辛麺屋 物語</title>
+<style>
+:root{ --red:#d21f26; --gold:#e8c15a; --bg:#111; --card:#1c1c1c; --line:#333; --txt:#f5f0e8; --sub:#bdb4a4; }
+*{ margin:0; padding:0; box-sizing:border-box; }
+body{ background:var(--bg); color:var(--txt); font-family:"Hiragino Kaku Gothic ProN","Noto Sans CJK JP",sans-serif; padding:16px 12px 40px; }
+.wrap{ max-width:720px; margin:0 auto; }
+h1{ font-size:20px; text-align:center; }
+h1 .gold{ color:var(--gold); }
+p.shop{ text-align:center; color:var(--sub); font-size:12px; margin:4px 0 14px; }
+.card{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+input{ width:100%; background:#262626; border:1px solid #3d3d3d; border-radius:10px; color:var(--txt); font-size:16px; padding:12px; margin-bottom:10px; }
+button{ background:var(--red); color:#fff; border:none; border-radius:999px; font-size:15px; font-weight:700; padding:12px 20px; cursor:pointer; }
+button.ghost{ background:#333; }
+button.small{ padding:7px 12px; font-size:13px; }
+.sum{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.sum .box{ background:#262626; border-radius:10px; padding:10px; text-align:center; }
+.sum .box .k{ font-size:11px; color:var(--sub); }
+.sum .box .v{ font-size:20px; font-weight:800; color:var(--gold); margin-top:2px; }
+.slothead{ display:flex; justify-content:space-between; align-items:baseline; border-bottom:2px solid var(--red); padding-bottom:4px; margin:16px 0 8px; }
+.slothead .t{ font-size:17px; font-weight:800; }
+.slothead .s{ font-size:12px; color:var(--sub); }
+.res{ border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:8px; background:#191919; }
+.res .top{ display:flex; justify-content:space-between; gap:8px; }
+.res .name{ font-weight:800; font-size:16px; }
+.res .tel{ color:var(--sub); font-size:13px; }
+.res .body{ font-size:13px; line-height:1.7; margin-top:4px; }
+.res .amt{ font-weight:800; color:var(--gold); }
+.chip{ display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:3px 9px; }
+.st-pending{ background:#574b00; color:#ffd94d; }
+.st-confirmed{ background:#14532d; color:#86efac; }
+.st-done{ background:#1e3a5f; color:#93c5fd; }
+.st-cancel{ background:#3f3f46; color:#a1a1aa; }
+.res .ops{ margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; }
+.res.cancelled{ opacity:.45; }
+.err{ color:#f87171; font-size:14px; margin:8px 0; }
+.hidden{ display:none; }
+.bar2{ display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+.note{ font-size:12px; color:var(--sub); line-height:1.7; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>年越し<span class="gold">辛麺</span> 予約名簿</h1>
+<p class="shop">辛麺屋 物語 中町本店｜お受け取り：12月30日（水）11:00〜17:00</p>
+
+<div class="card" id="loginCard">
+<div style="font-weight:700;margin-bottom:8px">管理者ログイン（スタッフアプリと同じID）</div>
+<input type="email" id="email" placeholder="メールアドレス" autocomplete="username">
+<input type="password" id="password" placeholder="パスワード" autocomplete="current-password">
+<div class="err" id="loginErr"></div>
+<button id="loginBtn" style="width:100%">ログイン</button>
+</div>
+
+<div id="main" class="hidden">
+<div class="bar2">
+<span id="updatedAt" class="note"></span>
+<span>
+<button class="ghost small" id="reloadBtn">更新</button>
+<button class="ghost small" id="logoutBtn">ログアウト</button>
+</span>
+</div>
+<div class="card">
+<div class="sum">
+<div class="box"><div class="k">確定の予約</div><div class="v" id="sumCount">-</div></div>
+<div class="box"><div class="k">合計個数</div><div class="v" id="sumQty">-</div></div>
+<div class="box"><div class="k">売上（確定分）</div><div class="v" id="sumSales">-</div></div>
+</div>
+<p class="note" style="margin-top:8px">未確定（LINE送信前や未確認）の予約は売上に含めていません。<span id="pendingInfo"></span></p>
+</div>
+<div id="list"></div>
+</div>
+</div>
+
+<script>
+var SB = "https://wdbkdwhtocbdaufxufqs.supabase.co";
+var ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc";
+var token = sessionStorage.getItem("tk_token") || "";
+var rows = [];
+
+function yen(n){ return "¥" + n.toLocaleString(); }
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
+
+async function login(){
+  var email = document.getElementById("email").value.trim();
+  var pw = document.getElementById("password").value;
+  var err = document.getElementById("loginErr");
+  err.textContent = "";
+  try{
+    var r = await fetch(SB + "/auth/v1/token?grant_type=password", {
+      method: "POST",
+      headers: { "apikey": ANON, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: email, password: pw })
+    });
+    var j = await r.json();
+    if(!r.ok || !j.access_token) throw new Error(j.error_description || j.msg || "ログイン失敗");
+    token = j.access_token;
+    sessionStorage.setItem("tk_token", token);
+    showMain();
+    await load();
+  }catch(e){
+    err.textContent = "ログインできませんでした：" + e.message;
+  }
+}
+
+async function load(){
+  var r = await fetch(SB + "/rest/v1/toshikoshi_reservations?select=*&order=pickup_slot.asc,created_at.asc", {
+    headers: { "apikey": ANON, "Authorization": "Bearer " + token }
+  });
+  if(r.status === 401){ logout(); return; }
+  rows = await r.json();
+  render();
+  var d = new Date();
+  document.getElementById("updatedAt").textContent = "最終更新 " + d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+function isActive(x){ return x.status === "確定" || x.status === "受取済み"; }
+
+function render(){
+  var conf = rows.filter(isActive);
+  var pend = rows.filter(function(x){ return x.status === "未確定"; });
+  document.getElementById("sumCount").textContent = conf.length + "件";
+  document.getElementById("sumQty").textContent = conf.reduce(function(s, x){ return s + x.qty; }, 0) + "個";
+  document.getElementById("sumSales").textContent = yen(conf.reduce(function(s, x){ return s + x.total; }, 0));
+  document.getElementById("pendingInfo").textContent = pend.length ? "未確定が " + pend.length + " 件あります。" : "";
+
+  var list = document.getElementById("list");
+  list.innerHTML = "";
+  var slots = [];
+  rows.forEach(function(x){ if(slots.indexOf(x.pickup_slot) < 0) slots.push(x.pickup_slot); });
+  if(!rows.length) list.innerHTML = '<div class="card">まだ予約がありません。</div>';
+  slots.forEach(function(slot){
+    var inSlot = rows.filter(function(x){ return x.pickup_slot === slot; });
+    var act = inSlot.filter(isActive);
+    var head = document.createElement("div");
+    head.className = "slothead";
+    head.innerHTML = '<span class="t">12月30日 ' + esc(slot) + '</span><span class="s">' + act.length + '件・' + act.reduce(function(s,x){ return s+x.qty; },0) + '個・' + yen(act.reduce(function(s,x){ return s+x.total; },0)) + '</span>';
+    list.appendChild(head);
+    inSlot.forEach(function(x){ list.appendChild(resCard(x)); });
+  });
+}
+
+function stChip(st){
+  var cls = st === "未確定" ? "st-pending" : st === "確定" ? "st-confirmed" : st === "受取済み" ? "st-done" : "st-cancel";
+  return '<span class="chip ' + cls + '">' + esc(st) + '</span>';
+}
+
+function resCard(x){
+  var div = document.createElement("div");
+  div.className = "res" + (x.status === "キャンセル" ? " cancelled" : "");
+  var tops = x.tops && x.tops !== "なし" ? "／トッピング：" + esc(x.tops) : "";
+  var memo = x.memo ? '<br>備考：' + esc(x.memo) : "";
+  div.innerHTML =
+    '<div class="top"><span class="name">' + esc(x.name) + ' 様</span>' + stChip(x.status) + '</div>' +
+    '<div class="tel">' + esc(x.tel) + '</div>' +
+    '<div class="body">' + esc(x.flavor) + '（' + x.spice + '辛）× ' + x.qty +
+    '<br>麺：' + esc(x.noodle) + '／ニンニク：' + esc(x.garlic) + '／麺の量：' + esc(x.size) + '／具材・スープ：' + esc(x.soup) + tops + memo +
+    '<br><span class="amt">' + yen(x.total) + '</span>（容器代 ' + yen(x.container_price * x.qty) + ' 込み）</div>';
+  var ops = document.createElement("div");
+  ops.className = "ops";
+  [["確定", "確定"], ["受取済み", "受取済み"], ["キャンセル", "キャンセル"]].forEach(function(pair){
+    if(x.status === pair[0]) return;
+    var b = document.createElement("button");
+    b.className = "ghost small";
+    b.textContent = pair[1] + "にする";
+    b.addEventListener("click", function(){ setStatus(x.id, pair[0]); });
+    ops.appendChild(b);
+  });
+  if(x.status === "キャンセル" || x.status === "受取済み"){
+    var b2 = document.createElement("button");
+    b2.className = "ghost small";
+    b2.textContent = "確定に戻す";
+    b2.addEventListener("click", function(){ setStatus(x.id, "確定"); });
+    ops.appendChild(b2);
+  }
+  div.appendChild(ops);
+  return div;
+}
+
+async function setStatus(id, status){
+  await fetch(SB + "/rest/v1/toshikoshi_reservations?id=eq." + id, {
+    method: "PATCH",
+    headers: { "apikey": ANON, "Authorization": "Bearer " + token, "Content-Type": "application/json", "Prefer": "return=minimal" },
+    body: JSON.stringify({ status: status })
+  });
+  await load();
+}
+
+function showMain(){
+  document.getElementById("loginCard").classList.add("hidden");
+  document.getElementById("main").classList.remove("hidden");
+}
+function logout(){
+  token = "";
+  sessionStorage.removeItem("tk_token");
+  document.getElementById("main").classList.add("hidden");
+  document.getElementById("loginCard").classList.remove("hidden");
+}
+
+document.getElementById("loginBtn").addEventListener("click", login);
+document.getElementById("reloadBtn").addEventListener("click", load);
+document.getElementById("logoutBtn").addEventListener("click", logout);
+if(token){ showMain(); load(); }
+</script>
+</body>
+</html>
