@@ -1,0 +1,57 @@
+name: Setup toshikoshi reservations
+on:
+  workflow_dispatch:
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create toshikoshi_reservations table
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, json, urllib.request
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          REF = "wdbkdwhtocbdaufxufqs"
+          sql = """
+          create table if not exists public.toshikoshi_reservations (
+            id uuid primary key default gen_random_uuid(),
+            created_at timestamptz not null default now(),
+            name text not null,
+            tel text not null,
+            pickup_slot text not null,
+            flavor text not null,
+            spice int not null,
+            noodle text not null,
+            garlic text not null,
+            size text not null,
+            soup text not null,
+            tops text not null default 'なし',
+            qty int not null check (qty between 1 and 20),
+            unit_price int not null,
+            container_price int not null,
+            total int not null check (total > 0),
+            memo text,
+            status text not null default '未確定'
+          );
+          alter table public.toshikoshi_reservations enable row level security;
+          drop policy if exists tr_insert_anon on public.toshikoshi_reservations;
+          create policy tr_insert_anon on public.toshikoshi_reservations
+            for insert to anon with check (true);
+          drop policy if exists tr_admin_all on public.toshikoshi_reservations;
+          create policy tr_admin_all on public.toshikoshi_reservations
+            for all to authenticated
+            using (public.is_admin_or_sub()) with check (public.is_admin_or_sub());
+          grant insert on public.toshikoshi_reservations to anon;
+          grant select, insert, update, delete on public.toshikoshi_reservations to authenticated;
+          """
+          req = urllib.request.Request(
+              f"https://api.supabase.com/v1/projects/{REF}/database/query",
+              data=json.dumps({"query": sql}).encode(),
+              headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+              method="POST")
+          with urllib.request.urlopen(req, timeout=120) as r:
+              print(r.read().decode()[:500])
+          print("TOSHIKOSHI_SETUP_DONE")
+
+          PYEOF
