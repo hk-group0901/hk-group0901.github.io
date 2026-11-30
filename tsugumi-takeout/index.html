@@ -123,7 +123,7 @@
   </div>
 
   <h2 id="order">オンライン注文</h2>
-  <p class="lead">品目を選んで数量を入れるだけ。お支払いはご来店時に現金でお願いします。麺類は1点につき容器代 ¥100 を頂戴します。</p>
+  <p class="lead">品目を選んで数量を入れるだけ。お支払いはご来店時に現金でお願いします。麺類・サイドメニューは1点につき容器代 ¥100 を頂戴します。</p>
   <div id="menu"></div>
 
   <div id="checkout" class="hidden">
@@ -204,11 +204,11 @@ var MENU = [
     {id:"kaedama", name:"替え玉（つけ麺は不可）", price:200}
   ]},
   {cat:"セット・一品", items:[
-    {id:"gyozaset", name:"餃子セット（ライス・餃子3個・キムチ・高菜）", price:400},
-    {id:"riceset", name:"ライスセット（ライス・キムチ・高菜）", price:200},
-    {id:"hetadon", name:"チャーシューへた丼セット", price:450},
-    {id:"gomori", name:"5品盛り合わせ（チャーシュー・味もやし・キムチ・味玉・メンマ）", price:1100},
-    {id:"gakuwari", name:"学割ライス（学生限定・大盛り無料）", price:100}
+    {id:"gyozaset", name:"餃子セット（ライス・餃子3個・キムチ・高菜）", price:400, container:true},
+    {id:"riceset", name:"ライスセット（ライス・キムチ・高菜）", price:200, container:true},
+    {id:"hetadon", name:"チャーシューへた丼セット", price:450, container:true},
+    {id:"gomori", name:"5品盛り合わせ（チャーシュー・味もやし・キムチ・味玉・メンマ）", price:1100, container:true},
+    {id:"gakuwari", name:"学割ライス（学生限定・大盛り無料）", price:100, container:true}
   ]}
 ];
 var cart = {};
