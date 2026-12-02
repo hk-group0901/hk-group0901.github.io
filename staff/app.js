@@ -480,7 +480,10 @@ return false;
 }
 
 async function doLogout() {
-if (DEMO) localStorage.removeItem("karamenya_demo_session");
+if (DEMO) {
+localStorage.removeItem("karamenya_demo_session");
+localStorage.removeItem("karamenya_force_demo");
+}
 else await sb.auth.signOut();
 location.reload();
 }
