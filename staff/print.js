@@ -51,7 +51,7 @@
     const last = new Date(year, month, 0);
     if (sb) {
       const [staffRes, shiftRes] = await Promise.all([
-        sb.from("staff").select("id, name, sort_order").eq("active", true).order("sort_order"),
+        sb.from("staff_directory").select("id, name, sort_order").eq("active", true).order("sort_order"),
         sb.from("shifts").select("staff_id, date, band, start_time, end_time")
           .gte("date", fmtDate(first)).lte("date", fmtDate(last))
       ]);
@@ -65,7 +65,7 @@
       const unknownIds = [...new Set(shiftRes.data.map((r) => r.staff_id).filter((id) => !nameById[id]))];
       const staffNames = staffRes.data.map((s) => s.name);
       if (unknownIds.length) {
-        const { data: extra } = await sb.from("staff").select("id, name").in("id", unknownIds);
+        const { data: extra } = await sb.from("staff_directory").select("id, name").in("id", unknownIds);
         (extra || []).forEach((s) => { nameById[s.id] = s.name; staffNames.push(s.name); });
       }
       return {
