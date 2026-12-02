@@ -25,6 +25,10 @@ const sb =!DEMO? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANO
 const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, "0");
 const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+// 営業日: 深夜帯（5時前）は前日として数える。店が27時まで営業するため、
+// 0時を過ぎると前日の深夜シフトの打刻が「今日」から外れてしまうのを防ぐ。
+const bizDay = (d = new Date()) => { const x = new Date(d); if (x.getHours() < 5) x.setDate(x.getDate() - 1); return x; };
+const bizDate = (d = new Date()) => fmtDate(bizDay(d));
 const fmtYen = (n) => "¥" + Math.round(n).toLocaleString("ja-JP");
 const fmtHM = (min) => `${Math.floor(min / 60)}時間${pad(Math.round(min % 60))}分`;
 const esc = (s) => String(s?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -824,7 +828,7 @@ if (rec.clock_out) lines.push(`退勤 ${t(rec.clock_out)}`);
 return lines;
 }
 async function renderClock() {
-const today = fmtDate(new Date());
+const today = bizDate();
 const records = await DB.todayAttendance(today);
 // 管理者（admin）は「打刻」タブが管理者ホームになる（通常スタッフ向けの
 // カード群は出さず、時計・出勤中パネル・打刻ボードを出す）。
@@ -857,9 +861,10 @@ async function renderTodayShift() {
 const body = $("today-shift-body");
 if (!body || !ME) return;
 const now = new Date();
-const today = fmtDate(now);
+const bday = bizDay(now);
+const today = fmtDate(bday);
 try {
-const shifts = await DB.listShifts(now.getFullYear(), now.getMonth());
+const shifts = await DB.listShifts(bday.getFullYear(), bday.getMonth());
 const mine = shifts
 .filter((s) => s.staff_id === ME.id && s.date === today)
 .sort((a, b) => ((a.start_time || BAND[a.band].start) < (b.start_time || BAND[b.band].start)? -1: 1));
@@ -941,7 +946,7 @@ const lines = todayLines(rec);
 $("kiosk-today").innerHTML = lines.length? lines.map(esc).join("<br>"): "";
 }
 async function getOrCreateFor(staffId) {
-const today = fmtDate(new Date());
+const today = bizDate();
 const records = await DB.todayAttendance(today);
 let rec = records.find((a) => a.staff_id === staffId);
 if (!rec) {
@@ -1024,8 +1029,9 @@ $("clock-guide").style.display = "none";
 $("personal-clock-extra").style.display = "none";
 startAdminClock();
 const now = new Date();
-const today = fmtDate(now);
-const shifts = await DB.listShifts(now.getFullYear(), now.getMonth());
+const bday = bizDay(now);
+const today = fmtDate(bday);
+const shifts = await DB.listShifts(bday.getFullYear(), bday.getMonth());
 const todayShifts = shifts.filter((s) => s.date === today);
 const working = records.filter((r) => currentStatus(r) === "working" || currentStatus(r) === "break");
 $("ah-summary").innerHTML =
