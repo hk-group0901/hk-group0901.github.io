@@ -30,7 +30,7 @@ const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getD
 const bizDay = (d = new Date()) => { const x = new Date(d); if (x.getHours() < 5) x.setDate(x.getDate() - 1); return x; };
 const bizDate = (d = new Date()) => fmtDate(bizDay(d));
 const fmtYen = (n) => "¥" + Math.round(n).toLocaleString("ja-JP");
-const fmtHM = (min) => `${Math.floor(min / 60)}時間${pad(Math.round(min % 60))}分`;
+const fmtHM = (min) => { const t = Math.round(min); return `${Math.floor(t / 60)}時間${pad(t % 60)}分`; };
 const esc = (s) => String(s?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 function toast(msg) {
 const t = $("toast"); t.textContent = msg; t.classList.add("show");
@@ -205,10 +205,10 @@ async upsertAttendance(rec) {
 if (DEMO) {
 const i = demoDB.attendance.findIndex((a) => a.id === rec.id);
 if (i >= 0) demoDB.attendance[i] = rec; else demoDB.attendance.push(rec);
-saveDemo(); return rec;
+saveDemo(); return null;
 }
-const { data} = await sb.from("attendance").upsert(rec).select().single();
-return data;
+const { error } = await sb.from("attendance").upsert(rec).select().single();
+return error;
 },
 async listShifts(y, m) {
 const from = fmtDate(new Date(y, m, 1)), to = fmtDate(new Date(y, m + 1, 0));
@@ -252,15 +252,17 @@ if (answer === "accepted") {
 demoDB.shifts.push({ id: uid(), staff_id: w.staff_id, date: w.date, band: w.band, start_time: null, end_time: null});
 }
 }
-saveDemo(); return;
+saveDemo(); return null;
 }
 // 本番：status を更新すると、サーバー側（DB Webhook → Edge Function）が
 // 承諾時に確定シフトを作成し、管理者へ通知します。
 // 保険として Edge Function を直接 invoke もします（関数側で多重通知を防止）。
-await sb.from("work_requests").update({ status: answer, answered_at: new Date().toISOString()}).eq("id", id);
+const { error } = await sb.from("work_requests").update({ status: answer, answered_at: new Date().toISOString()}).eq("id", id);
+if (error) return error;
 try {
 await sb.functions.invoke("work-request-answered", { body: { work_request_id: id } });
 } catch (e) { /* Webhook 側で通知されるため失敗しても無視 */ }
+return null;
 },
 async savePushSubscription(sub) {
 if (DEMO) { localStorage.setItem("karamenya_push_sub", JSON.stringify(sub)); return;}
@@ -346,27 +348,30 @@ else demoDB.shifts.push({ ...row, id: uid() });
 saveDemo(); return;
 }
 if (row.id) {
-await sb.from("shifts").update({ start_time: row.start_time, end_time: row.end_time }).eq("id", row.id);
-} else {
-await sb.from("shifts").upsert(
+const { error } = await sb.from("shifts").update({ start_time: row.start_time, end_time: row.end_time }).eq("id", row.id);
+return error;
+}
+const { error } = await sb.from("shifts").upsert(
 { staff_id: row.staff_id, date: row.date, band: row.band, start_time: row.start_time, end_time: row.end_time },
 { onConflict: "staff_id,date,band" });
-}
+return error;
 },
 async deleteShift(id) {
-if (DEMO) { demoDB.shifts = demoDB.shifts.filter((s) => s.id !== id); saveDemo(); return; }
-await sb.from("shifts").delete().eq("id", id);
+if (DEMO) { demoDB.shifts = demoDB.shifts.filter((s) => s.id !== id); saveDemo(); return null; }
+const { error } = await sb.from("shifts").delete().eq("id", id);
+return error;
 },
 async addNotifications(rows) {
 // アプリ内お知らせへの直接登録（管理者のシフト確定通知用）。
 // 本番は RLS ポリシー notifications_insert_admin（管理者のみ INSERT 可）を使う。
 // 失敗してもシフト確定そのものは成立しているため、例外は握りつぶす。
-if (!rows.length) return;
+if (!rows.length) return null;
 if (DEMO) {
 rows.forEach((r) => demoDB.notifications.push({ read: false, work_request_id: null, ...r }));
-saveDemo(); return;
+saveDemo(); return null;
 }
-try { await sb.from("notifications").insert(rows.map((r) => ({ ...r, work_request_id: null }))); } catch (e) {}
+const { error } = await sb.from("notifications").insert(rows.map((r) => ({ ...r, work_request_id: null })));
+return error;
 },
 async setMonthlySales(y, m, sales) {
 // 月売上の登録・更新（ノルマ判定の元データ）
@@ -375,11 +380,12 @@ if (DEMO) {
 demoDB.monthly_sales = demoDB.monthly_sales || [];
 const r = demoDB.monthly_sales.find((x) => x.month === monthStr);
 if (r) r.sales = sales; else demoDB.monthly_sales.push({ month: monthStr, sales });
-saveDemo(); return;
+saveDemo(); return null;
 }
-await sb.from("monthly_sales").upsert(
+const { error } = await sb.from("monthly_sales").upsert(
 { month: monthStr, sales, updated_at: new Date().toISOString() },
 { onConflict: "month" });
+return error;
 }
 };
 
@@ -560,9 +566,10 @@ address: $("pf-address").value.trim() || null,
 profile_note: $("pf-note").value.trim() || null
 };
 $("btn-save-profile").disabled = true;
-const { error } = await sb.from("staff").update(fields).eq("id", ME.id);
+const { data, error } = await sb.from("staff").update(fields).eq("id", ME.id).select("id");
 $("btn-save-profile").disabled = false;
-if (error) { setMsg("保存できませんでした。もう一度試してください", false); return; }
+// RLS で黙って 0 行更新になる場合も「保存できなかった」として扱う。
+if (error || !data || !data.length) { setMsg("保存できませんでした。もう一度試してください", false); return; }
 Object.assign(ME, fields);
 setMsg("プロフィールを保存しました", true);
 });
@@ -968,7 +975,8 @@ if (kind === "out") {
 const b = (rec.breaks || []).find((x) =>!x.end); if (b) b.end = nowIso;
 rec.clock_out = nowIso;
 }
-await DB.upsertAttendance(rec);
+const saveErr = await DB.upsertAttendance(rec);
+if (saveErr) { toast("保存できませんでした。もう一度押してね"); return; }
 toast({ in: `${name}さん、出勤しました`, break_start: `${name}さん、休憩に入りました`,
 break_end: `${name}さん、休憩おわり`, out: `${name}さん、退勤しました。おつかれさまでした！`}[kind]);
 renderClock();
@@ -1115,7 +1123,8 @@ if (kind === "out") {
 const b = (rec.breaks || []).find((x) =>!x.end); if (b) b.end = nowIso;
 rec.clock_out = nowIso;
 }
-await DB.upsertAttendance(rec);
+const saveErr = await DB.upsertAttendance(rec);
+if (saveErr) { toast("保存できませんでした。もう一度押してね"); return; }
 toast({ in: `${name}さん、出勤しました`, break_start: `${name}さん、休憩に入りました`,
 break_end: `${name}さん、休憩おわり`, out: `${name}さん、退勤しました。おつかれさまでした！`}[kind]);
 renderClock();
@@ -1134,7 +1143,7 @@ function applyCorrectionToAttendance(cr) {
 // デモ用：サーバー側（Edge Function）と同じ反映ロジック
 const att = demoDB.attendance.find((a) => a.id === cr.attendance_id);
 if (!att) return;
-if (cr.field === "clock_in") { att.clock_in = cr.requested_at; att.date = cr.requested_at.slice(0, 10); }
+if (cr.field === "clock_in") { att.clock_in = cr.requested_at; att.date = new Date(new Date(cr.requested_at).getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10); }
 else if (cr.field === "clock_out") { att.clock_out = cr.requested_at; }
 else {
 const idx = cr.break_index ?? 0;
@@ -1376,8 +1385,9 @@ byDate.get(s.date).push(s);
 });
 buildCalendar($("sch-calendar"), y, m, (date, d) => {
 const ds = fmtDate(date);
-const closed = date.getDay() === CFG.SHOP.closedWeekday;
 const dayShifts = byDate.get(ds) || [];
+// 定休日（火曜）でも、シフトが入っている日は営業日として扱う（祝日絡み・年末年始などの例外営業日）。
+const closed = date.getDay() === CFG.SHOP.closedWeekday && dayShifts.length === 0;
 // 人数不足の判定（神坂さんのルール、2026-11-28確認）：昼は2名（日曜は昼営業なし）、
 // ディナーは常に2名、深夜は平日2名・金土は調理できる人を含めて3名。定休日は対象外。
 const dow = date.getDay();
@@ -1385,7 +1395,21 @@ const cnt = (b) => dayShifts.filter((s) => s.band === b).length;
 const short = new Set();
 if (!closed) {
 if (dow!== 0 && cnt("lunch") < 2) short.add("lunch");
-if (cnt("dinner") < 2) short.add("dinner");
+// ディナーは頭数ではなく時間カバーで判定する（2026-12-03変更）：
+// 18:00–18:30 は最低1名、18:30–21:00 は2名が常時いること。
+// 18:30開始（凛）と21:00上がり（島本）の確定パターンは不足にしない。
+const toMinC = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+const dRows = dayShifts.filter((s) => s.band === "dinner")
+.map((s) => [toMinC(s.start_time || BAND.dinner.start), toMinC(s.end_time || BAND.dinner.end)]);
+const minCov = (from, to) => {
+const pts = [from, to];
+dRows.forEach(([s, e]) => { if (s > from && s < to) pts.push(s); if (e > from && e < to) pts.push(e); });
+pts.sort((a, b) => a - b);
+let min = Infinity;
+for (let i = 0; i < pts.length - 1; i++) min = Math.min(min, dRows.filter(([s, e]) => s <= pts[i] && e > pts[i]).length);
+return min === Infinity? 0: min;
+};
+if (!dRows.length || minCov(18 * 60, 18 * 60 + 30) < 1 || minCov(18 * 60 + 30, 21 * 60) < 2) short.add("dinner");
 const lateRows = dayShifts.filter((s) => s.band === "late");
 if (dow === 5 || dow === 6) {
 const hasCook = lateRows.some((s) => (STAFF.find((x) => x.id === s.staff_id) || {}).can_cook);
@@ -1474,9 +1498,10 @@ let rowsHTML = "";
 for (let d = 1; d <= daysInMonth; d++) {
 const date = new Date(y, m, d);
 const dow = date.getDay();
-const closed = dow === CFG.SHOP.closedWeekday;
-const dowCls = dow === 0 ? "sun" : dow === 6 ? "sat" : "";
 const ds = fmtDate(date);
+// 火曜でもシフトが入っている日は営業日として印刷する（例外営業日）。
+const closed = dow === CFG.SHOP.closedWeekday && ![...cellMap.keys()].some((k) => k.startsWith(ds + "|"));
+const dowCls = dow === 0 ? "sun" : dow === 6 ? "sat" : "";
 const cells = closed
 ? STAFF.map(() => `<td class="cell">定休日</td>`).join("")
 : STAFF.map((s) => `<td class="cell">${printCellHTML(cellMap.get(`${ds}|${s.id}`))}</td>`).join("");
@@ -1553,6 +1578,10 @@ return Math.floor((T * b[1] - b[2]) * 1.021 / 12);
 }
 async function computePayroll(staff, y, m) {
 const records = await DB.myAttendanceMonth(staff.id, y, m);
+// 退勤打刻がない日は給与計算に入らない（segmentsOf が空を返す）ため、
+// 警告表示用に日付を集める。社員は出勤タップのみで退勤不要なので対象外。
+const openRecords = staff.pay_type === "salary"? []:
+records.filter((r) => r.clock_in &&!r.clock_out).map((r) => r.date);
 let workMin = 0, nightMin = 0, otMin = 0, days = 0;
 records.forEach((rec) => {
 const segs = segmentsOf(rec);
@@ -1657,7 +1686,7 @@ const deductions = [
 ];
 const dedTotal = deductions.reduce((a, d) => a + d.amount, 0);
 return {
-days, workMin, otMin, earnings, gross, deductions, dedTotal,
+days, workMin, otMin, earnings, gross, deductions, dedTotal, openRecords,
 wage, nightIncluded, quotaState, monthSales,
 crossDays, crossRate, crossPay, payType: isSalary? "salary": "hourly",
 net: gross - dedTotal,
@@ -1785,6 +1814,7 @@ $("pay-deductions").innerHTML =
 p.deductions.map((d) => row(d.label, fmtYen(d.amount))).join("") +
 `<tr class="total"><td>控除合計</td><td class="num">${fmtYen(p.dedTotal)}</td></tr>`;
 const remarkLines = [`所属店舗：${esc(ME.shop_name || "辛麺屋 物語 中町本店")}`];
+if (p.openRecords && p.openRecords.length) remarkLines.push(`⚠ 退勤打刻がない日があります（${p.openRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日の給与は計算に入っていません。打刻の訂正依頼を出してください。`);
 if (p.crossPay > 0) remarkLines.push(`辛麺屋出勤手当 ${fmtYen(p.crossRate)} × ${p.crossDays}日分を、所定時間外賃金として加算しています。`);
 if (p.payType === "salary") remarkLines.push(`社員（月給制）のため、固定給（基本給＋各種手当）で計算しています。`);
 if (p.quotaState === "achieved") remarkLines.push(`今月はノルマ達成のため、時給${fmtYen(p.wage)}（深夜手当込み）で計算しています。`);
@@ -1940,7 +1970,8 @@ div.innerHTML =
 `<div class="n-date">${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours()}:${pad(d.getMinutes())}</div>` + actions;
 div.querySelectorAll("[data-act]").forEach((btn) =>
 btn.addEventListener("click", async () => {
-await DB.answerWorkRequest(btn.dataset.wr, btn.dataset.act === "accept"? "accepted": "declined");
+const ansErr = await DB.answerWorkRequest(btn.dataset.wr, btn.dataset.act === "accept"? "accepted": "declined");
+if (ansErr) { toast("送信できませんでした。もう一度試してね"); return; }
 await DB.markNotificationRead(n.id);
 toast(btn.dataset.act === "accept"? "承諾しました。確定シフトに入りました": "辞退を伝えました");
 renderInbox(); refreshInboxBadge();
@@ -2069,8 +2100,8 @@ await renderAdminEditor();
 await renderAdminPayrolls();
 await renderAdminSales();
 }
-$("adm-prev").addEventListener("click", () => { shiftMonth(admState, -1); admState.payDetailId = null; $("adm-pay-detail").innerHTML = ""; renderAdmin();});
-$("adm-next").addEventListener("click", () => { shiftMonth(admState, 1); admState.payDetailId = null; $("adm-pay-detail").innerHTML = ""; renderAdmin();});
+$("adm-prev").addEventListener("click", () => { shiftMonth(admState, -1); admState.payDetailId = null; $("adm-pay-detail").innerHTML = ""; admState.day = fmtDate(new Date(admState.y, admState.m, 1)); const dd = $("adm-day-date"); if (dd) dd.value = admState.day; renderAdmin();});
+$("adm-next").addEventListener("click", () => { shiftMonth(admState, 1); admState.payDetailId = null; $("adm-pay-detail").innerHTML = ""; admState.day = fmtDate(new Date(admState.y, admState.m, 1)); const dd = $("adm-day-date"); if (dd) dd.value = admState.day; renderAdmin();});
 
 // ---------- 1. シフト希望の提出状況 ----------
 async function renderAdminRequests() {
@@ -2185,8 +2216,11 @@ const HOUR_OPTS = []; for (let h = 10; h <= 28; h++) HOUR_OPTS.push(h);
 const MIN_OPTS = ["00", "15", "30", "45"];
 function timeSelHTML(cls, val) {
 const [hh, mm] = String(val || "18:00").split(":");
+// 既存シフトの分が選択肢（00/15/30/45）に無い場合は、その分も選択肢に足して
+// 初期表示が化けないようにする（例：18:05 のシフトを編集しても 18:00 に化けない）。
+const mList = MIN_OPTS.includes(mm)? MIN_OPTS: [...MIN_OPTS, mm].sort();
 const hOpts = HOUR_OPTS.map((h) => `<option value="${pad(h)}"${pad(h) === hh? " selected": ""}>${h}</option>`).join("");
-const mOpts = MIN_OPTS.map((x) => `<option value="${x}"${x === mm? " selected": ""}>${x}</option>`).join("");
+const mOpts = mList.map((x) => `<option value="${x}"${x === mm? " selected": ""}>${x}</option>`).join("");
 return `<select class="${cls}-h adm-tsel" aria-label="時">${hOpts}</select>:<select class="${cls}-m adm-tsel" aria-label="分">${mOpts}</select>`;
 }
 function readTimeSel(scope, cls) {
@@ -2292,26 +2326,30 @@ html += `<button type="button" class="btn-primary" id="btn-adm-cell-notify" styl
 box.innerHTML = html;
 box.querySelectorAll("[data-confirm-req]").forEach((b) =>
 b.addEventListener("click", async () => {
-await DB.saveShift({ staff_id: s.id, date: ds, band: b.dataset.confirmReq, start_time: null, end_time: null});
+const e = await DB.saveShift({ staff_id: s.id, date: ds, band: b.dataset.confirmReq, start_time: null, end_time: null});
+if (e) { toast("保存できませんでした。もう一度試してね"); return; }
 toast(`${s.name}さんの${BAND[b.dataset.confirmReq].label}を確定しました`);
 renderAdminEditor(); renderAdminDay();
 }));
 box.querySelectorAll("[data-add-band]").forEach((b) =>
 b.addEventListener("click", async () => {
-await DB.saveShift({ staff_id: s.id, date: ds, band: b.dataset.addBand, start_time: null, end_time: null});
+const e = await DB.saveShift({ staff_id: s.id, date: ds, band: b.dataset.addBand, start_time: null, end_time: null});
+if (e) { toast("保存できませんでした。もう一度試してね"); return; }
 toast(`${s.name}さんに${BAND[b.dataset.addBand].label}を追加しました`);
 renderAdminEditor(); renderAdminDay();
 }));
 box.querySelectorAll("[data-shift]").forEach((rowEl) => {
 const shiftId = rowEl.dataset.shift;
 rowEl.querySelector('[data-act="save"]').addEventListener("click", async () => {
-await DB.saveShift({ id: shiftId, start_time: readTimeSel(rowEl, "adm-st"), end_time: readTimeSel(rowEl, "adm-en")});
+const e = await DB.saveShift({ id: shiftId, start_time: readTimeSel(rowEl, "adm-st"), end_time: readTimeSel(rowEl, "adm-en")});
+if (e) { toast("保存できませんでした。もう一度試してね"); return; }
 toast("保存しました");
 renderAdminEditor(); renderAdminDay();
 });
 rowEl.querySelector('[data-act="del"]').addEventListener("click", async () => {
 if (!confirm("このシフトを削除しますか？")) return;
-await DB.deleteShift(shiftId);
+const e = await DB.deleteShift(shiftId);
+if (e) { toast("削除できませんでした。もう一度試してね"); return; }
 toast("削除しました");
 renderAdminEditor(); renderAdminDay();
 });
@@ -2324,8 +2362,9 @@ setTimeSel(custom, "adm-new-st", BAND[bandSel.value].start);
 setTimeSel(custom, "adm-new-en", BAND[bandSel.value].end);
 });
 custom.querySelector('[data-act="add-custom"]').addEventListener("click", async () => {
-await DB.saveShift({ staff_id: s.id, date: ds, band: bandSel.value,
+const e = await DB.saveShift({ staff_id: s.id, date: ds, band: bandSel.value,
 start_time: readTimeSel(custom, "adm-new-st"), end_time: readTimeSel(custom, "adm-new-en")});
+if (e) { toast("保存できませんでした。もう一度試してね"); return; }
 toast(`${s.name}さんのシフトを追加しました`);
 renderAdminEditor(); renderAdminDay();
 });
@@ -2341,7 +2380,8 @@ title: "シフトが確定しました",
 body: `${d.getMonth() + 1}月${d.getDate()}日（${DOW[d.getDay()]}） ${ms} で確定しました。`,
 created_at: new Date().toISOString()};
 });
-await DB.addNotifications(rows);
+const nErr = await DB.addNotifications(rows);
+if (nErr) { toast("お知らせを送れませんでした。もう一度試してね"); return; }
 toast(`${targets.length}名に確定のお知らせを送りました`);
 });
 }
@@ -2353,10 +2393,13 @@ if (!confirm(`${m + 1}月の希望をすべて確定シフトに反映します�
 const shifts = await DB.listShifts(y, m);
 const have = new Set(shifts.map((s) => s.staff_id + "|" + s.date + "|" + s.band));
 const todo = reqs.filter((r) =>!have.has(r.staff_id + "|" + r.date + "|" + r.band));
+let failCount = 0;
 for (const r of todo) {
-await DB.saveShift({ staff_id: r.staff_id, date: r.date, band: r.band, start_time: null, end_time: null});
+const e = await DB.saveShift({ staff_id: r.staff_id, date: r.date, band: r.band, start_time: null, end_time: null});
+if (e) failCount++;
 }
-toast(todo.length? `${todo.length}件の希望を確定シフトに反映しました`: "希望はすべて反映済みでした");
+if (failCount) toast(`${todo.length - failCount}件は反映しましたが、${failCount}件は保存できませんでした`);
+else toast(todo.length? `${todo.length}件の希望を確定シフトに反映しました`: "希望はすべて反映済みでした");
 renderAdminEditor(); renderAdminDay();
 });
 
@@ -2370,7 +2413,7 @@ const p = await computePayroll(s, y, m);
 // 社員（月給制）と管理者本人は概算の対象外。CSV・コピー出力は従来どおり
 // 実績ベースの p だけを使う（概算を税理士送付用に混ぜない）。
 let est = null;
-if (s.pay_type!== "salary" && s.role!== "admin" && p.days === 0) {
+if (s.pay_type!== "salary" && s.role!== "admin" && p.days === 0 && !(p.openRecords && p.openRecords.length)) {
 const e = await computeShiftEstimate(s, y, m);
 if (e.shiftCount > 0) est = e;
 }
@@ -2384,7 +2427,7 @@ $("adm-pay-list").innerHTML = admPayrolls.map(({ staff: s, p, est }, i) => est?
 </button>`:
 `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
 <span><span class="pname">${esc(s.name)}</span><br>
-<span class="adm-pay-sub">支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}／${p.days}日</span></span>
+<span class="adm-pay-sub">支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}／${p.days}日${p.openRecords && p.openRecords.length? `／⚠退勤なし${p.openRecords.length}日`: ""}</span></span>
 <span class="pnet">${fmtYen(p.net)}</span>
 </button>`).join("");
 $("adm-pay-list").querySelectorAll("[data-pay-idx]").forEach((b) =>
@@ -2522,7 +2565,8 @@ $("btn-adm-sales-save").addEventListener("click", async () => {
 const raw = $("adm-sales-input").value;
 const v = Number(raw);
 if (raw === "" ||!Number.isFinite(v) || v < 0) { toast("売上（円）を数字で入れてね"); return;}
-await DB.setMonthlySales(admState.y, admState.m, Math.round(v));
+const sErr = await DB.setMonthlySales(admState.y, admState.m, Math.round(v));
+if (sErr) { toast("売上を保存できませんでした。もう一度試してね"); return; }
 toast(`${admState.y}年${admState.m + 1}月の売上を登録しました`);
 renderAdminSales();
 renderAdminPayrolls(); // ノルマ判定が変わるため給与一覧も更新する

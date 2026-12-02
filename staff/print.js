@@ -60,8 +60,16 @@
       if (!staffRes.data || staffRes.data.length === 0) throw new Error("EMPTY_STAFF");
       const nameById = {};
       staffRes.data.forEach((s) => (nameById[s.id] = s.name));
+      // active でないスタッフ（退職・無効化）のシフトが残っている場合は、
+      // 名前を引いて列に追加し、印刷から黙って落とさない。
+      const unknownIds = [...new Set(shiftRes.data.map((r) => r.staff_id).filter((id) => !nameById[id]))];
+      const staffNames = staffRes.data.map((s) => s.name);
+      if (unknownIds.length) {
+        const { data: extra } = await sb.from("staff").select("id, name").in("id", unknownIds);
+        (extra || []).forEach((s) => { nameById[s.id] = s.name; staffNames.push(s.name); });
+      }
       return {
-        staffNames: staffRes.data.map((s) => s.name),
+        staffNames,
         shifts: shiftRes.data.map((r) => ({ name: nameById[r.staff_id], date: r.date, band: r.band, start: r.start_time, end: r.end_time }))
       };
     }
@@ -188,9 +196,10 @@
       for (let d = from; d <= to; d++) {
         const date = new Date(y, m - 1, d);
         const dow = date.getDay();
-        const closed = dow === CFG.SHOP.closedWeekday;
-        const dowCls = dow === 0 ? "sun" : dow === 6 ? "sat" : "";
         const dateStr = fmtDate(date);
+        // 火曜でもシフトが入っている日は営業日として印刷する（例外営業日）。
+        const closed = dow === CFG.SHOP.closedWeekday && ![...cellMap.keys()].some((k) => k.startsWith(dateStr + "|"));
+        const dowCls = dow === 0 ? "sun" : dow === 6 ? "sat" : "";
         let cells = "";
         if (closed) {
           cells = data.staffNames.map(() => `<td class="cell">定休日</td>`).join("");
