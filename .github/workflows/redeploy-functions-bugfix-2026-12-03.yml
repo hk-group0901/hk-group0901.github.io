@@ -1,0 +1,854 @@
+name: Redeploy functions (bugfix 2026-12-03)
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Add work_requests.created_notified_at column
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          sql = "alter table public.work_requests add column if not exists created_notified_at timestamptz;"
+          req = urllib.request.Request(
+              f"https://api.supabase.com/v1/projects/{REF}/database/query",
+              data=json.dumps({"query": sql}).encode(),
+              headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+              method="POST")
+          with urllib.request.urlopen(req, timeout=120) as r:
+              print("SQL result:", r.read().decode())
+          print("COLUMN_DONE")
+          PYEOF
+      - name: Write function sources
+        run: |
+          mkdir -p supabase/functions/_shared supabase/functions/correction-request-created supabase/functions/correction-request-decided supabase/functions/deadline-reminders supabase/functions/shift-reminders supabase/functions/shifts-confirmed supabase/functions/work-request-answered supabase/functions/work-request-created
+          printf 'project_id = "karamenya-staff"\n' > supabase/config.toml
+          cat > supabase/functions/_shared/notify.ts <<'EOF_NOTIFY_TS'
+          // ============================================================
+          // 通知の共通処理（Edge Functions 用）
+          // - notifications テーブルへ履歴を INSERT（service role）
+          // - push_subscriptions を引いて Web Push を送信
+          // 必要な Secrets（supabase secrets set ...）:
+          //   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  … Edge Functions に自動注入
+          //   VAPID_KEYS_JSON    … VAPID鍵ペアのJWK JSON（生成方法は docs/notifications.md）
+          //   VAPID_SUBJECT      … 例: mailto:h.kgroup0901@gmail.com
+          //   WEBHOOK_SECRET     … Database Webhook からの呼び出し検証用
+          // ============================================================
+          import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
+          import { ApplicationServer, importVapidKeys } from "jsr:@negrel/webpush";
+
+          export const BAND_LABEL: Record<string, string> = {
+            lunch: "ランチ 11:00–15:00",
+            dinner: "ディナー 18:00–22:00",
+            late: "深夜 22:00–27:00",
+          };
+          export const DOW = ["日", "月", "火", "水", "木", "金", "土"];
+
+          export function adminClient(): SupabaseClient {
+            return createClient(
+              Deno.env.get("SUPABASE_URL")!,
+              Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+              { auth: { persistSession: false } },
+            );
+          }
+
+          export const corsHeaders = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers":
+              "authorization, x-client-info, apikey, content-type, x-webhook-secret",
+          };
+
+          export function jsonResponse(body: unknown, status = 200): Response {
+            return new Response(JSON.stringify(body), {
+              status,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+
+          /** Webhook 呼び出しの検証。直接 invoke（ブラウザ）の場合は JWT が付くため任意。 */
+          export function isAuthorized(req: Request): boolean {
+            const secret = Deno.env.get("WEBHOOK_SECRET");
+            if (secret && req.headers.get("x-webhook-secret") === secret) return true;
+            // Supabase 経由の呼び出し（Authorization: Bearer ...）は許可する
+            return !!req.headers.get("authorization");
+          }
+
+          // ---------- Web Push ----------
+          let appServerPromise: Promise<ApplicationServer> | null = null;
+          function getAppServer(): Promise<ApplicationServer> {
+            if (!appServerPromise) {
+              appServerPromise = (async () => {
+                const keysJson = Deno.env.get("VAPID_KEYS_JSON");
+                if (!keysJson) throw new Error("VAPID_KEYS_JSON is not set");
+                const vapidKeys = await importVapidKeys(JSON.parse(keysJson));
+                return await ApplicationServer.new({
+                  contactInformation: Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com",
+                  vapidKeys,
+                });
+              })();
+            }
+            return appServerPromise;
+          }
+
+          async function sendPushToStaff(
+            sb: SupabaseClient,
+            staffId: string,
+            payload: { title: string; body: string; url?: string },
+          ): Promise<boolean> {
+            const { data: subs, error: subsErr } = await sb
+              .from("push_subscriptions")
+              .select("id, endpoint, subscription")
+              .eq("staff_id", staffId);
+            if (subsErr) {
+              console.error("push_subscriptions fetch failed:", subsErr);
+              return false;
+            }
+            if (!subs || subs.length === 0) return false;
+
+            let server: ApplicationServer;
+            try {
+              server = await getAppServer();
+            } catch (e) {
+              console.error("VAPID not configured:", e);
+              return false;
+            }
+
+            let sent = false;
+            for (const row of subs) {
+              try {
+                const subscriber = server.subscribe(row.subscription);
+                // @negrel/webpush: pushMessageJSON が無いバージョンでは pushTextMessage を使う
+                const anySub = subscriber as unknown as Record<string, Function>;
+                if (typeof anySub.pushMessageJSON === "function") {
+                  await anySub.pushMessageJSON(payload, {});
+                } else {
+                  await anySub.pushTextMessage(JSON.stringify(payload), {});
+                }
+                sent = true;
+              } catch (e) {
+                const status = (e as { statusCode?: number; status?: number })?.statusCode
+                  ?? (e as { status?: number })?.status;
+                console.error("push failed:", row.endpoint, e);
+                // 購読が失効していたら削除する
+                if (status === 404 || status === 410) {
+                  await sb.from("push_subscriptions").delete().eq("id", row.id);
+                }
+              }
+            }
+            return sent;
+          }
+
+          // ---------- 通知の登録＋送信 ----------
+          export interface NotifyInput {
+            type: string;
+            title: string;
+            body: string;
+            workRequestId?: string | null;
+            url?: string;
+          }
+
+          /** 1名のスタッフへ：履歴を残し、Push も送る。戻り値：通知履歴を登録できたら true */
+          export async function notifyStaff(
+            sb: SupabaseClient,
+            staffId: string,
+            input: NotifyInput,
+          ): Promise<boolean> {
+            const { data: notif, error } = await sb
+              .from("notifications")
+              .insert({
+                staff_id: staffId,
+                type: input.type,
+                title: input.title,
+                body: input.body,
+                work_request_id: input.workRequestId ?? null,
+              })
+              .select("id")
+              .single();
+            if (error) {
+              console.error("notifications insert failed:", error);
+              return false;
+            }
+            const pushed = await sendPushToStaff(sb, staffId, {
+              title: input.title,
+              body: input.body,
+              url: input.url ?? "./index.html#inbox",
+            });
+            if (pushed) {
+              await sb.from("notifications").update({ pushed: true }).eq("id", notif.id);
+            }
+            return true;
+          }
+
+          /** 管理者（admin）と副管理者（subadmin）全員へ */
+          export async function notifyAdmins(
+            sb: SupabaseClient,
+            input: NotifyInput,
+          ): Promise<void> {
+            const { data: admins, error } = await sb
+              .from("staff")
+              .select("id")
+              .in("role", ["admin", "subadmin"])
+              .eq("active", true);
+            if (error) {
+              console.error("notifyAdmins: staff fetch failed:", error);
+              return;
+            }
+            for (const a of admins ?? []) {
+              await notifyStaff(sb, a.id, input);
+            }
+          }
+
+          /** '2026-12-05' -> '12月5日（金）' （実行環境のタイムゾーンに依存しないよう文字列から直接組み立てる） */
+          export function fmtDateJP(isoDate: string): string {
+            const [y, m, d] = isoDate.split("-").map(Number);
+            const dow = DOW[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+            return `${m}月${d}日（${dow}）`;
+          }
+
+          /** ISO日時を日本時間の「M月D日（曜） H:MM」に整形する。
+           *  Edge Functions は UTC で動くため、+9時間してから UTC ゲッターで読む。 */
+          export function fmtDateTimeJP(iso: string): string {
+            const jst = new Date(new Date(iso).getTime() + 9 * 60 * 60 * 1000);
+            const hhmm = `${jst.getUTCHours()}:${String(jst.getUTCMinutes()).padStart(2, "0")}`;
+            return `${fmtDateJP(jst.toISOString().slice(0, 10))} ${hhmm}`;
+          }
+          EOF_NOTIFY_TS
+          cat > supabase/functions/work-request-created/index.ts <<'EOF_WRC_TS'
+          // ============================================================
+          // 出勤依頼が作成されたら、対象スタッフへ通知する
+          // 起動経路:
+          //   A) Database Webhook: work_requests の INSERT
+          //      body = { type:'INSERT', table:'work_requests', record:{...} }
+          //   B) 管理画面からの直接 invoke: body = { work_request_id }
+          // created_notified_at の claim で二重通知を防止する（2026-12-03 追加）。
+          // 回答済みの依頼には通知しない。
+          // ============================================================
+          import {
+            adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders,
+            BAND_LABEL, fmtDateJP,
+          } from "../_shared/notify.ts";
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            const workRequestId = body.record?.id ?? body.work_request_id;
+            if (!workRequestId) return jsonResponse({ error: "work_request_id required" }, 400);
+
+            const { data: wr, error } = await sb
+              .from("work_requests")
+              .select("id, staff_id, date, band, message, status")
+              .eq("id", workRequestId)
+              .single();
+            if (error || !wr) return jsonResponse({ error: "work_request not found" }, 404);
+            if (wr.status !== "pending") {
+              return jsonResponse({ ok: true, skipped: "already answered" });
+            }
+
+            // 二重通知の防止：Webhook と直接 invoke が両方来ても、claim を取れた1回だけが通知する
+            const { data: claimed } = await sb
+              .from("work_requests")
+              .update({ created_notified_at: new Date().toISOString() })
+              .eq("id", wr.id)
+              .is("created_notified_at", null)
+              .select("id");
+            if (!claimed || claimed.length === 0) {
+              return jsonResponse({ ok: true, skipped: "already notified" });
+            }
+
+            await notifyStaff(sb, wr.staff_id, {
+              type: "work_request",
+              title: "出勤のお願いが届いています",
+              body:
+                `${fmtDateJP(wr.date)} ${BAND_LABEL[wr.band] ?? wr.band} に入ってもらえませんか？` +
+                (wr.message ? `\n「${wr.message}」` : "") +
+                `\nアプリの「お知らせ」から回答してね。`,
+              workRequestId: wr.id,
+            });
+
+            return jsonResponse({ ok: true });
+          });
+          EOF_WRC_TS
+          cat > supabase/functions/work-request-answered/index.ts <<'EOF_WRA_TS'
+          // ============================================================
+          // スタッフが出勤依頼に回答したら、管理者へ通知する
+          // 起動経路:
+          //   A) Database Webhook: work_requests の UPDATE（status の変化）
+          //      body = { type:'UPDATE', record:{...}, old_record:{...} }
+          //   B) スタッフアプリからの直接 invoke: body = { work_request_id }
+          // 承諾された場合は、確定シフトへの反映もサーバー側で冪等に行う。
+          // ============================================================
+          import {
+            adminClient, notifyAdmins, isAuthorized, jsonResponse, corsHeaders,
+            BAND_LABEL, fmtDateJP,
+          } from "../_shared/notify.ts";
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            const workRequestId = body.record?.id ?? body.work_request_id;
+            if (!workRequestId) return jsonResponse({ error: "work_request_id required" }, 400);
+
+            // Webhook の場合、status が変わっていない UPDATE では何もしない
+            if (body.old_record && body.record &&
+                body.old_record.status === body.record.status) {
+              return jsonResponse({ ok: true, skipped: "status unchanged" });
+            }
+
+            const { data: wr, error } = await sb
+              .from("work_requests")
+              .select("id, staff_id, date, band, status")
+              .eq("id", workRequestId)
+              .single();
+            if (error || !wr) return jsonResponse({ error: "work_request not found" }, 404);
+            if (wr.status !== "accepted" && wr.status !== "declined") {
+              return jsonResponse({ ok: true, skipped: "not answered yet" });
+            }
+
+            // 二重通知の防止：アプリからの直接 invoke と Webhook が両方来ても、
+            // 通知済みフラグを先に立てられた1回だけが通知する（原子的な claim）。
+            const { data: claimed } = await sb
+              .from("work_requests")
+              .update({ answered_notified_at: new Date().toISOString() })
+              .eq("id", wr.id)
+              .is("answered_notified_at", null)
+              .select("id");
+            if (!claimed || claimed.length === 0) {
+              return jsonResponse({ ok: true, skipped: "already notified" });
+            }
+
+            const { data: staff } = await sb
+              .from("staff").select("name").eq("id", wr.staff_id).single();
+            const name = staff?.name ?? "スタッフ";
+            const when = `${fmtDateJP(wr.date)} ${BAND_LABEL[wr.band] ?? wr.band}`;
+
+            if (wr.status === "accepted") {
+              // 確定シフトへ反映（unique 制約で二重登録を防止）。
+              // 失敗した場合は「反映済み」と誤って通知しない（2026-12-03 修正）。
+              const { error: upErr } = await sb.from("shifts").upsert(
+                { staff_id: wr.staff_id, date: wr.date, band: wr.band },
+                { onConflict: "staff_id,date,band", ignoreDuplicates: true },
+              );
+              if (upErr) {
+                console.error("shifts upsert failed:", upErr);
+                await notifyAdmins(sb, {
+                  type: "answer_accepted",
+                  title: "出勤依頼が承諾されました（反映に失敗）",
+                  body: `${name}さんが ${when} の出勤依頼を承諾しましたが、確定シフトへの反映に失敗しました。管理画面で確認してください。`,
+                  workRequestId: wr.id,
+                });
+              } else {
+                await notifyAdmins(sb, {
+                  type: "answer_accepted",
+                  title: "出勤依頼が承諾されました",
+                  body: `${name}さんが ${when} の出勤依頼を承諾しました。確定シフトに反映済みです。`,
+                  workRequestId: wr.id,
+                });
+              }
+            } else {
+              await notifyAdmins(sb, {
+                type: "answer_declined",
+                title: "出勤依頼が辞退されました",
+                body: `${name}さんが ${when} の出勤依頼を辞退しました。代わりの人の検討をお願いします。`,
+                workRequestId: wr.id,
+              });
+            }
+
+            return jsonResponse({ ok: true });
+          });
+          EOF_WRA_TS
+          cat > supabase/functions/shifts-confirmed/index.ts <<'EOF_SC_TS'
+          // ============================================================
+          // シフトが確定したら、対象スタッフへ通知する
+          // 起動経路: 管理画面の「シフト確定」処理からの直接 invoke
+          //   body = { shift_ids: string[] }  もしくは  { shifts: [{staff_id, date, band}] }
+          // スタッフごとに1通にまとめて通知する（1人ずつバラバラに送らない）。
+          // ============================================================
+          import {
+            adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders, fmtDateJP,
+          } from "../_shared/notify.ts";
+
+          interface ShiftRow { staff_id: string; date: string; band: string }
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            let shifts: ShiftRow[] = [];
+            if (Array.isArray(body.shifts) && body.shifts.length) {
+              shifts = body.shifts;
+            } else if (Array.isArray(body.shift_ids) && body.shift_ids.length) {
+              const { data, error } = await sb
+                .from("shifts")
+                .select("staff_id, date, band")
+                .in("id", body.shift_ids);
+              if (error) return jsonResponse({ error: "shifts fetch failed" }, 500);
+              shifts = data ?? [];
+            } else {
+              return jsonResponse({ error: "shift_ids or shifts required" }, 400);
+            }
+            if (!shifts.length) return jsonResponse({ ok: true, notified: 0 });
+
+            // スタッフごとに集計
+            const byStaff = new Map<string, ShiftRow[]>();
+            for (const s of shifts) {
+              if (!byStaff.has(s.staff_id)) byStaff.set(s.staff_id, []);
+              byStaff.get(s.staff_id)!.push(s);
+            }
+
+            let notified = 0;
+            for (const [staffId, rows] of byStaff) {
+              rows.sort((a, b) => (a.date < b.date ? -1 : 1));
+              const first = rows[0].date, last = rows[rows.length - 1].date;
+              const range = first === last ? fmtDateJP(first) : `${fmtDateJP(first)}〜${fmtDateJP(last)}`;
+              const okSend = await notifyStaff(sb, staffId, {
+                type: "shift_confirmed",
+                title: "シフトが確定しました",
+                body: `${range} のシフト（${rows.length}件）が確定しました。アプリの「シフト」で確認してね。`,
+              });
+              if (okSend) notified++;
+            }
+
+            return jsonResponse({ ok: true, notified });
+          });
+          EOF_SC_TS
+          cat > supabase/functions/correction-request-created/index.ts <<'EOF_CRC_TS'
+          // ============================================================
+          // 打刻の訂正依頼が作成されたら、管理者へ通知する
+          // 起動経路:
+          //   A) Database Webhook: correction_requests の INSERT
+          //   B) スタッフアプリからの直接 invoke: body = { correction_request_id }
+          // ============================================================
+          import {
+            adminClient, notifyAdmins, isAuthorized, jsonResponse, corsHeaders, fmtDateTimeJP,
+          } from "../_shared/notify.ts";
+
+          const FIELD_LABEL: Record<string, string> = {
+            clock_in: "出勤", clock_out: "退勤",
+            break_start: "休憩開始", break_end: "休憩終了",
+          };
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            const id = body.record?.id ?? body.correction_request_id;
+            if (!id) return jsonResponse({ error: "correction_request_id required" }, 400);
+
+            const { data: cr, error } = await sb
+              .from("correction_requests")
+              .select("id, staff_id, field, requested_at, reason")
+              .eq("id", id)
+              .single();
+            if (error || !cr) return jsonResponse({ error: "correction_request not found" }, 404);
+
+            // 二重通知の防止：アプリからの直接 invoke と Webhook が両方来ても、
+            // 通知済みフラグを先に立てられた1回だけが通知する（原子的な claim）。
+            const { data: claimed } = await sb
+              .from("correction_requests")
+              .update({ created_notified_at: new Date().toISOString() })
+              .eq("id", cr.id)
+              .is("created_notified_at", null)
+              .select("id");
+            if (!claimed || claimed.length === 0) {
+              return jsonResponse({ ok: true, skipped: "already notified" });
+            }
+
+            const { data: staff } = await sb
+              .from("staff").select("name").eq("id", cr.staff_id).single();
+            const name = staff?.name ?? "スタッフ";
+
+            await notifyAdmins(sb, {
+              type: "correction_request",
+              title: "打刻の訂正依頼が届いています",
+              body:
+                `${name}さんから訂正依頼です。${FIELD_LABEL[cr.field] ?? cr.field} を ` +
+                `${fmtDateTimeJP(cr.requested_at)} に直したいとのことです。` +
+                (cr.reason ? `\n理由：「${cr.reason}」` : "") +
+                `\nアプリの「お知らせ」で承認・却下できます。`,
+            });
+
+            return jsonResponse({ ok: true });
+          });
+          EOF_CRC_TS
+          cat > supabase/functions/correction-request-decided/index.ts <<'EOF_CRD_TS'
+          // ============================================================
+          // 訂正依頼が承認/却下されたら、打刻へ反映し、スタッフへ結果を通知する
+          // 起動経路:
+          //   A) Database Webhook: correction_requests の UPDATE
+          //   B) 管理者操作からの直接 invoke: body = { correction_request_id }
+          // processed_at を先に立てる原子的な claim で多重処理を防止する。
+          // 打刻への反映に失敗した場合は claim を戻してエラーを返し、
+          // 「訂正しました」と誤って通知しない（2026-12-03 修正）。
+          // ============================================================
+          import {
+            adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders, fmtDateTimeJP,
+          } from "../_shared/notify.ts";
+
+          const FIELD_LABEL: Record<string, string> = {
+            clock_in: "出勤", clock_out: "退勤",
+            break_start: "休憩開始", break_end: "休憩終了",
+          };
+
+          /** timestamptz を Asia/Tokyo の 'YYYY-MM-DD' にする */
+          function dateInJST(iso: string): string {
+            return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" })
+              .format(new Date(iso));
+          }
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            const id = body.record?.id ?? body.correction_request_id;
+            if (!id) return jsonResponse({ error: "correction_request_id required" }, 400);
+
+            const { data: cr, error } = await sb
+              .from("correction_requests")
+              .select("*")
+              .eq("id", id)
+              .single();
+            if (error || !cr) return jsonResponse({ error: "correction_request not found" }, 404);
+            if (cr.status === "pending") return jsonResponse({ ok: true, skipped: "not decided yet" });
+            if (cr.processed_at) return jsonResponse({ ok: true, skipped: "already processed" });
+
+            // 二重処理の防止：processed_at を先に立てる（null のものだけ更新できる＝原子的 claim）
+            const { data: claimed } = await sb
+              .from("correction_requests")
+              .update({ processed_at: new Date().toISOString() })
+              .eq("id", cr.id)
+              .is("processed_at", null)
+              .select("id");
+            if (!claimed || claimed.length === 0) {
+              return jsonResponse({ ok: true, skipped: "already processed" });
+            }
+            // 反映に失敗したら claim を戻し、再処理できるようにする
+            const unclaim = async () => {
+              await sb.from("correction_requests")
+                .update({ processed_at: null }).eq("id", cr.id);
+            };
+
+            const label = FIELD_LABEL[cr.field] ?? cr.field;
+            const whenText = fmtDateTimeJP(cr.requested_at);
+
+            if (cr.status === "approved") {
+              // ---- 打刻へ反映 ----
+              if (cr.attendance_id) {
+                const { data: att, error: attErr } = await sb
+                  .from("attendance").select("*").eq("id", cr.attendance_id).single();
+                if (attErr || !att) {
+                  await unclaim();
+                  return jsonResponse({ error: "attendance not found" }, 500);
+                }
+                const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+                if (cr.field === "clock_in") {
+                  patch.clock_in = cr.requested_at;
+                  patch.date = dateInJST(cr.requested_at); // 日をまたぐ訂正にも対応
+                } else if (cr.field === "clock_out") {
+                  patch.clock_out = cr.requested_at;
+                } else {
+                  const breaks = Array.isArray(att.breaks) ? [...att.breaks] : [];
+                  const idx = cr.break_index ?? 0;
+                  if (!breaks[idx]) {
+                    await unclaim();
+                    return jsonResponse({ error: "break entry not found" }, 500);
+                  }
+                  breaks[idx] = {
+                    ...breaks[idx],
+                    [cr.field === "break_start" ? "start" : "end"]: cr.requested_at,
+                  };
+                  patch.breaks = breaks;
+                }
+                const { error: updErr } = await sb.from("attendance").update(patch).eq("id", att.id);
+                if (updErr) {
+                  await unclaim();
+                  return jsonResponse({ error: "attendance update failed" }, 500);
+                }
+              }
+              await notifyStaff(sb, cr.staff_id, {
+                type: "correction_approved",
+                title: "打刻の訂正が承認されました",
+                body: `${label} を ${whenText} に訂正しました。確認ありがとうございます。`,
+              });
+            } else {
+              await notifyStaff(sb, cr.staff_id, {
+                type: "correction_rejected",
+                title: "打刻の訂正依頼が却下されました",
+                body: `${label}（${whenText} への訂正）は却下されました。心当たりがあれば神坂さんか柳村さんに直接聞いてね。`,
+              });
+            }
+
+            return jsonResponse({ ok: true });
+          });
+          EOF_CRD_TS
+          cat > supabase/functions/deadline-reminders/index.ts <<'EOF_DL_TS'
+          // ============================================================
+          // シフト希望の締切リマインドを、未提出スタッフへ送る
+          // 起動経路: pg_cron（毎日 10:00 JST）→
+          //   public.karamenya_run_deadline_reminders() が対象者を集めて
+          //   net.http_post で直接 invoke する。
+          //   body = { staff_ids: string[], day: number }
+          //   （day は Asia/Tokyo の日。15〜23日の期間だけ SQL 側が呼び出す）
+          // 認証: isAuthorized で検証（x-webhook-secret 一致、または Authorization ヘッダーあり）。
+          // ============================================================
+          import {
+            adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders,
+          } from "../_shared/notify.ts";
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const staffIds: string[] = Array.isArray(body.staff_ids) ? body.staff_ids : [];
+            const day = Number(body.day);
+            if (!staffIds.length) return jsonResponse({ ok: true, sent: 0 });
+            if (!Number.isFinite(day)) return jsonResponse({ error: "day required" }, 400);
+
+            const sb = adminClient();
+            const text = day <= 20
+              ? "来月のシフト希望がまだ出ていません。締切は毎月20日です。アプリの「希望提出」から出してください。"
+              : "来月のシフト希望がまだ出ていません。締切（20日）を過ぎています。早めに提出してください。";
+
+            let sent = 0;
+            for (const staffId of staffIds) {
+              const okSend = await notifyStaff(sb, staffId, {
+                type: "reminder",
+                title: "シフト希望の締切のお知らせ",
+                body: text,
+              });
+              if (okSend) sent++;
+            }
+
+            return jsonResponse({ ok: true, sent });
+          });
+          EOF_DL_TS
+          cat > supabase/functions/shift-reminders/index.ts <<'EOF_SR_TS'
+          // ============================================================
+          // 出勤日の前日夜と当日朝に、確定シフトのあるスタッフへ通知する
+          // 起動経路: pg_cron →
+          // 前日20:00 JST: public.karamenya_run_shift_eve_reminders()
+          // 当日 8:05 JST: public.karamenya_run_shift_morning_reminders()
+          // が net.http_post で invoke する。body = { mode, date}
+          // mode: 'eve'（前日）| 'morning'（当日）, date: 'YYYY-MM-DD'（JST）
+          // 朝の占い: Sigastra の今日の運勢（日本語）を当日に取得し、
+          // スタッフの生年月日から星座を判定して仕事運と一言を載せる。
+          // 生年月日が未登録、または取得に失敗した場合は占いを付けない。
+          // テスト用: body に test_staff_id を付けると、そのスタッフにだけ
+          // タイトルへを付けて送る。
+          // 認証: isAuthorized で検証（x-webhook-secret 一致、または Authorization ヘッダーあり）。
+          // ============================================================
+          import {
+          adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders, fmtDateJP,
+          } from "../_shared/notify.ts";
+
+          const BAND_NAME: Record<string, string> = {
+          lunch: "ランチ", dinner: "ディナー", late: "深夜",
+          };
+          const BAND_TIME: Record<string, [string, string]> = {
+          lunch: ["11:00", "15:00"], dinner: ["18:00", "22:00"], late: ["22:00", "27:00"],
+          };
+
+          // 励ましの一言（日付とスタッフで決まるので、同じ日は同じ文になる）
+          const QUOTES = [
+          "笑顔は最高の接客。あなたの笑顔が店を明るくする",
+          "今日の頑張りは、明日の自分をもっと強くする",
+          "一杯の麺に心を込めて。丁寧な仕事は必ず伝わる",
+          "忙しい時こそ深呼吸。落ち着いた人が店を救う",
+          "「ありがとう」の一言が、次につながる力になる",
+          "小さな気づきが、大きな信用を作る",
+          "今日も誰かの「美味しかった」のために",
+          "失敗は伸びしろ。挑戦した人だけが成長する",
+          "チームワークは声かけから。まず自分から声を出そう",
+          "あなたの頑張り、ちゃんと見てる人がいる",
+          "昨日より一歩前へ。それだけで十分すごい",
+          "辛さの向こうに旨さがある。仕事も同じ",
+          "元気な挨拶は、店の看板より目立つ広告",
+          "今日という日は一度だけ。全力で楽しもう",
+          "丁寧さは才能じゃない、気持ちだ",
+          "しんどい時ほど仲間を頼って、頼られよう",
+          ];
+
+          function hashStr(s: string): number {
+          let h = 2166136261;
+          for (let i = 0; i < s.length; i++) {
+          h ^= s.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+          }
+          return Math.abs(h);
+          }
+
+          // 生年月日（YYYY-MM-DD）→ 星座キー（Sigastra の sign 表記）
+          const SIGNS: { key: string; ja: string; from: [number, number]}[] = [
+          { key: "Capricorn", ja: "山羊座", from: [12, 22]},
+          { key: "Aquarius", ja: "水瓶座", from: [1, 20]},
+          { key: "Pisces", ja: "魚座", from: [2, 19]},
+          { key: "Aries", ja: "牡羊座", from: [3, 21]},
+          { key: "Taurus", ja: "牡牛座", from: [4, 20]},
+          { key: "Gemini", ja: "双子座", from: [5, 21]},
+          { key: "Cancer", ja: "蟹座", from: [6, 22]},
+          { key: "Leo", ja: "獅子座", from: [7, 23]},
+          { key: "Virgo", ja: "乙女座", from: [8, 23]},
+          { key: "Libra", ja: "天秤座", from: [9, 23]},
+          { key: "Scorpio", ja: "蠍座", from: [10, 24]},
+          { key: "Sagittarius", ja: "射手座", from: [11, 23]},
+          ];
+          function signOf(birthDate: string): { key: string; ja: string} | null {
+          const m = birthDate.match(/^\d{4}-(\d{2})-(\d{2})$/);
+          if (!m) return null;
+          const md = [parseInt(m[1]), parseInt(m[2])];
+          // 山羊座は年の境界をまたぐ（12/22–1/19）ため先に判定する。
+          // （従来方式では 12/22–12/31 が射手座に化けていた。2026-12-03 修正）
+          if ((md[0] === 12 && md[1] >= 22) || (md[0] === 1 && md[1] < 20)) return SIGNS[0];
+          let found = SIGNS[0];
+          for (const s of SIGNS) {
+          if (md[0] > s.from[0] || (md[0] === s.from[0] && md[1] >= s.from[1])) found = s;
+          }
+          return found;
+          }
+
+          interface Fortune { stars: string; line: string}
+          // Sigastra の今日の運勢を全星座ぶん取得（朝の分だけ使う）。失敗時は null。
+          async function fetchFortunes(): Promise<Map<string, Fortune> | null> {
+          try {
+          const res = await fetch("https://sigastra.com/api/v1/daily?lang=ja", {
+          headers: { "Referer": "https://hk-group0901.github.io/staff/"},
+          });
+          if (!res.ok) return null;
+          const data = await res.json();
+          const map = new Map<string, Fortune>();
+          for (const item of data?.items?? []) {
+          const work = item?.data?.work;
+          const line = item?.data?.workLine;
+          if (typeof item?.sign === "string" && typeof work === "number" && typeof line === "string") {
+          const w = Math.max(1, Math.min(5, work));
+          map.set(item.sign, { stars: "★".repeat(w) + "☆".repeat(5 - w), line});
+          }
+          }
+          return map.size? map: null;
+          } catch {
+          return null;
+          }
+          }
+
+          interface ShiftRow {
+          staff_id: string; band: string;
+          start_time: string | null; end_time: string | null;
+          }
+
+          Deno.serve(async (req) => {
+          if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders});
+          if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized"}, 401);
+
+          const body = await req.json().catch(() => ({}));
+          const mode = body.mode === "morning"? "morning": body.mode === "eve"? "eve": null;
+          const date = typeof body.date === "string"? body.date: "";
+          const testStaffId = typeof body.test_staff_id === "string"? body.test_staff_id: null;
+          if (!mode) return jsonResponse({ error: "mode required"}, 400);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return jsonResponse({ error: "date required"}, 400);
+
+          const sb = adminClient();
+          const { data: shifts, error} = await sb
+          .from("shifts")
+          .select("staff_id, band, start_time, end_time")
+          .eq("date", date)
+          .order("start_time", { ascending: true});
+          if (error) return jsonResponse({ error: "shifts fetch failed"}, 500);
+
+          const byStaff = new Map<string, ShiftRow[]>();
+          for (const s of (shifts?? []) as ShiftRow[]) {
+          if (testStaffId && s.staff_id!== testStaffId) continue;
+          if (!byStaff.has(s.staff_id)) byStaff.set(s.staff_id, []);
+          byStaff.get(s.staff_id)!.push(s);
+          }
+
+          // 朝だけ: 占いと生年月日を用意
+          let fortunes: Map<string, Fortune> | null = null;
+          const birthById = new Map<string, string>();
+          if (mode === "morning" && byStaff.size) {
+          fortunes = await fetchFortunes();
+          const ids = [...byStaff.keys()];
+          const { data: staffRows} = await sb
+          .from("staff").select("id, birth_date").in("id", ids);
+          for (const r of staffRows?? []) {
+          if (r.birth_date) birthById.set(r.id, r.birth_date as string);
+          }
+          }
+
+          let sent = 0;
+          for (const [staffId, rows] of byStaff) {
+          const bandsText = rows.map((r) => {
+          const [ds, de] = BAND_TIME[r.band]?? ["", ""];
+          return `${BAND_NAME[r.band]?? r.band} ${r.start_time?? ds}–${r.end_time?? de}`;
+          }).join("、");
+          const seed = hashStr(date + staffId);
+          const quote = QUOTES[seed % QUOTES.length];
+          const dateText = fmtDateJP(date);
+
+          let title: string, text: string;
+          if (mode === "eve") {
+          title = "明日は出勤日です";
+          text = `明日 ${dateText} は ${bandsText} の出勤です。\n` +
+          `今日の一言：「${quote}」\n` +
+          `しっかり休んで、明日に備えてね。`;
+          } else {
+          title = "おはようございます！";
+          text = `本日はよろしくお願いします。\n` +
+          `今日 ${dateText} は ${bandsText} の出勤です。\n`;
+          const bd = birthById.get(staffId);
+          const sign = bd? signOf(bd): null;
+          const f = sign && fortunes? fortunes.get(sign.key): null;
+          if (sign && f) {
+          text += `今日の${sign.ja}占い：仕事運${f.stars}。${f.line}\n`;
+          }
+          text += `今日の一言：「${quote}」`;
+          }
+          if (testStaffId) title = `【テスト】${title}`;
+
+          const okSend = await notifyStaff(sb, staffId, {
+          type: mode === "eve"? "shift_eve": "shift_morning",
+          title,
+          body: text,
+          });
+          if (okSend) sent++;
+          }
+
+          return jsonResponse({ ok: true, mode, date, sent});
+          });
+          EOF_SR_TS
+      - name: Deploy functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase link --project-ref wdbkdwhtocbdaufxufqs
+          supabase functions deploy work-request-created --no-verify-jwt --yes
+          supabase functions deploy work-request-answered --no-verify-jwt --yes
+          supabase functions deploy shifts-confirmed --no-verify-jwt --yes
+          supabase functions deploy correction-request-created --no-verify-jwt --yes
+          supabase functions deploy correction-request-decided --no-verify-jwt --yes
+          supabase functions deploy deadline-reminders --no-verify-jwt --yes
+          supabase functions deploy shift-reminders --no-verify-jwt --yes
+          echo REDEPLOY_DONE
