@@ -1,0 +1,644 @@
+name: Fix round2 (2026-12-03)
+on:
+  workflow_dispatch:
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Write files
+        run: |
+          mkdir -p supabase/functions/_shared supabase/functions/correction-request-created supabase/functions/correction-request-decided
+          printf 'project_id = "karamenya-staff"\n' > supabase/config.toml
+          cat > fix-round2.sql <<'EOF_FIX_SQL'
+          -- ============================================================
+          -- 修正第2弾（2026-12-03）: 権限まわりの締め直し
+          --   1. staff_directory ビュー（表示用の基本情報だけ全員へ）
+          --   2. staff の SELECT を「自分の行＋管理者」に制限
+          --   3. attendance の予備 INSERT ポリシー（attendance_insert_own）を削除
+          --   4. 年越し予約：anon の読み書きを締め、管理者・副管理者は従来どおり
+          --   5. payroll_history / profile_imports を管理者（admin）のみに
+          --   6. work_requests / notifications の列ガードトリガ
+          --   7. 将来テーブルの anon へのデフォルト権限を剥奪
+          -- 冪等：何度実行しても同じ結果になるよう drop if exists / or replace で書く。
+          -- 実行経路：fix-round2-2026-12-03.yml（Management API）または SQL Editor。
+          -- ============================================================
+
+          -- ---------- 1. staff_directory ビュー ----------
+          -- 通常ビューは所有者（postgres）の権限で実行されるため、staff の RLS を
+          -- 通らずに基本情報だけを全員分返せる。時給・給与条件などの機微列は含めない。
+          create or replace view public.staff_directory as
+            select id, name, short, role, can_cook, pay_type, shop_name, active, sort_order
+            from public.staff;
+          grant select on public.staff_directory to authenticated;
+
+          -- ---------- 2. staff の SELECT 制限 ----------
+          -- 従来は staff_select using (true) で、ログイン済み全員が時給・基本給・
+          -- 扶養人数など全列を読めた。本人の行と管理者だけに絞る。
+          -- 全員分の表示情報は staff_directory ビューで補う（アプリ側も対応済み）。
+          drop policy if exists staff_select on public.staff;
+          create policy staff_select on public.staff
+            for select to authenticated
+            using (auth_user_id = auth.uid() or public.is_admin());
+
+          -- ---------- 3. attendance の予備 INSERT を削除 ----------
+          -- 打刻は kiosk / 管理者ボード経由のみ。スタッフ本人のトークンで
+          -- 直接レコードを作れる予備ポリシーは、架空勤務の混入経路になるため落とす。
+          drop policy if exists attendance_insert_own on public.attendance;
+
+          -- ---------- 4. 年越し予約（toshikoshi_reservations） ----------
+          -- anon は予約の INSERT のみ（tr_insert_anon は残す）。
+          -- open-toshikoshi-admin.yml で付けた anon の select/update を落とす。
+          drop policy if exists tr_select_anon on public.toshikoshi_reservations;
+          drop policy if exists tr_update_anon on public.toshikoshi_reservations;
+          revoke select, update on public.toshikoshi_reservations from anon;
+          -- 管理者・副管理者は authenticated 経由で全操作可（既存ポリシーを冪等に再作成）
+          drop policy if exists tr_admin_all on public.toshikoshi_reservations;
+          create policy tr_admin_all on public.toshikoshi_reservations
+            for all to authenticated
+            using (public.is_admin_or_sub()) with check (public.is_admin_or_sub());
+          grant select, insert, update, delete on public.toshikoshi_reservations to authenticated;
+
+          -- ---------- 5. 給与実績・履歴書取込を admin のみに ----------
+          drop policy if exists ph_select_admin on public.payroll_history;
+          create policy ph_select_admin on public.payroll_history
+            for select to authenticated using (public.is_admin());
+          drop policy if exists ph_write_admin on public.payroll_history;
+          create policy ph_write_admin on public.payroll_history
+            for all to authenticated
+            using (public.is_admin()) with check (public.is_admin());
+
+          drop policy if exists pi_admin_sub on public.profile_imports;
+          drop policy if exists pi_admin_only on public.profile_imports;
+          create policy pi_admin_only on public.profile_imports
+            for all to authenticated
+            using (public.is_admin()) with check (public.is_admin());
+
+          -- ---------- 6. 列ガードトリガ ----------
+          -- work_requests：回答者（対象スタッフ本人）は status / answered_at /
+          -- answered_notified_at だけ変更できる想定だが、RLS は列単位で制限できない。
+          -- 管理者・副管理者と service_role（Edge Functions）以外は、
+          -- 依頼の内容そのもの（staff_id / date / band / message / created_by /
+          -- created_at）を書き換えられないようにする。
+          create or replace function public.work_requests_guard_columns()
+          returns trigger language plpgsql security definer set search_path = public as $fn$
+          begin
+            if public.is_admin_or_sub() or auth.role() = 'service_role' then
+              return new;
+            end if;
+            if new.staff_id is distinct from old.staff_id
+              or new.date is distinct from old.date
+              or new.band is distinct from old.band
+              or new.message is distinct from old.message
+              or new.created_by is distinct from old.created_by
+              or new.created_at is distinct from old.created_at
+            then
+              raise exception 'work_requests: content columns are read-only';
+            end if;
+            return new;
+          end $fn$;
+          drop trigger if exists work_requests_guard on public.work_requests;
+          create trigger work_requests_guard before update on public.work_requests
+            for each row execute function public.work_requests_guard_columns();
+
+          -- notifications：本人は既読化（read）だけ。タイトルや宛先などの
+          -- 書き換えを禁止する。管理者・副管理者と service_role は対象外。
+          create or replace function public.notifications_guard_columns()
+          returns trigger language plpgsql security definer set search_path = public as $fn$
+          begin
+            if public.is_admin_or_sub() or auth.role() = 'service_role' then
+              return new;
+            end if;
+            if new.staff_id is distinct from old.staff_id
+              or new.type is distinct from old.type
+              or new.title is distinct from old.title
+              or new.body is distinct from old.body
+              or new.work_request_id is distinct from old.work_request_id
+              or new.pushed is distinct from old.pushed
+              or new.created_at is distinct from old.created_at
+            then
+              raise exception 'notifications: only read can be changed';
+            end if;
+            return new;
+          end $fn$;
+          drop trigger if exists notifications_guard on public.notifications;
+          create trigger notifications_guard before update on public.notifications
+            for each row execute function public.notifications_guard_columns();
+
+          -- ---------- 7. 将来テーブルのデフォルト権限 ----------
+          -- schema.sql の alter default privileges で anon に SELECT が自動付与される
+          -- 設定になっているため、今後作るテーブルへは anon に何も付けないよう戻す。
+          alter default privileges for role postgres in schema public
+            revoke all on tables from anon;
+          EOF_FIX_SQL
+          cat > supabase/functions/_shared/notify.ts <<'EOF_NOTIFY_TS'
+          // ============================================================
+          // 通知の共通処理（Edge Functions 用）
+          // - notifications テーブルへ履歴を INSERT（service role）
+          // - push_subscriptions を引いて Web Push を送信
+          // 必要な Secrets（supabase secrets set ...）:
+          //   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  … Edge Functions に自動注入
+          //   VAPID_KEYS_JSON    … VAPID鍵ペアのJWK JSON（生成方法は docs/notifications.md）
+          //   VAPID_SUBJECT      … 例: mailto:h.kgroup0901@gmail.com
+          //   WEBHOOK_SECRET     … Database Webhook からの呼び出し検証用
+          // ============================================================
+          import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
+          import { ApplicationServer, importVapidKeys } from "jsr:@negrel/webpush";
+
+          export const BAND_LABEL: Record<string, string> = {
+            lunch: "ランチ 11:00–15:00",
+            dinner: "ディナー 18:00–22:00",
+            late: "深夜 22:00–27:00",
+          };
+          export const DOW = ["日", "月", "火", "水", "木", "金", "土"];
+
+          export function adminClient(): SupabaseClient {
+            return createClient(
+              Deno.env.get("SUPABASE_URL")!,
+              Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+              { auth: { persistSession: false } },
+            );
+          }
+
+          export const corsHeaders = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers":
+              "authorization, x-client-info, apikey, content-type, x-webhook-secret",
+          };
+
+          export function jsonResponse(body: unknown, status = 200): Response {
+            return new Response(JSON.stringify(body), {
+              status,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+
+          /** Webhook 呼び出しの検証。直接 invoke（ブラウザ）の場合は JWT が付くため任意。 */
+          export function isAuthorized(req: Request): boolean {
+            const secret = Deno.env.get("WEBHOOK_SECRET");
+            if (secret && req.headers.get("x-webhook-secret") === secret) return true;
+            // Supabase 経由の呼び出し（Authorization: Bearer ...）は許可する
+            return !!req.headers.get("authorization");
+          }
+
+          // ---------- Web Push ----------
+          let appServerPromise: Promise<ApplicationServer> | null = null;
+          function getAppServer(): Promise<ApplicationServer> {
+            if (!appServerPromise) {
+              appServerPromise = (async () => {
+                const keysJson = Deno.env.get("VAPID_KEYS_JSON");
+                if (!keysJson) throw new Error("VAPID_KEYS_JSON is not set");
+                const vapidKeys = await importVapidKeys(JSON.parse(keysJson));
+                return await ApplicationServer.new({
+                  contactInformation: Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com",
+                  vapidKeys,
+                });
+              })();
+            }
+            return appServerPromise;
+          }
+
+          async function sendPushToStaff(
+            sb: SupabaseClient,
+            staffId: string,
+            payload: { title: string; body: string; url?: string },
+          ): Promise<boolean> {
+            const { data: subs, error: subsErr } = await sb
+              .from("push_subscriptions")
+              .select("id, endpoint, subscription")
+              .eq("staff_id", staffId);
+            if (subsErr) {
+              console.error("push_subscriptions fetch failed:", subsErr);
+              return false;
+            }
+            if (!subs || subs.length === 0) return false;
+
+            let server: ApplicationServer;
+            try {
+              server = await getAppServer();
+            } catch (e) {
+              console.error("VAPID not configured:", e);
+              return false;
+            }
+
+            let sent = false;
+            for (const row of subs) {
+              try {
+                const subscriber = server.subscribe(row.subscription);
+                // @negrel/webpush: pushMessageJSON が無いバージョンでは pushTextMessage を使う
+                const anySub = subscriber as unknown as Record<string, Function>;
+                if (typeof anySub.pushMessageJSON === "function") {
+                  await anySub.pushMessageJSON(payload, {});
+                } else {
+                  await anySub.pushTextMessage(JSON.stringify(payload), {});
+                }
+                sent = true;
+              } catch (e) {
+                const status = (e as { statusCode?: number; status?: number })?.statusCode
+                  ?? (e as { status?: number })?.status;
+                console.error("push failed:", row.endpoint, e);
+                // 購読が失効していたら削除する
+                if (status === 404 || status === 410) {
+                  await sb.from("push_subscriptions").delete().eq("id", row.id);
+                }
+              }
+            }
+            return sent;
+          }
+
+          // ---------- 通知の登録＋送信 ----------
+          export interface NotifyInput {
+            type: string;
+            title: string;
+            body: string;
+            workRequestId?: string | null;
+            url?: string;
+          }
+
+          /** 1名のスタッフへ：履歴を残し、Push も送る。戻り値：通知履歴を登録できたら true */
+          export async function notifyStaff(
+            sb: SupabaseClient,
+            staffId: string,
+            input: NotifyInput,
+          ): Promise<boolean> {
+            const { data: notif, error } = await sb
+              .from("notifications")
+              .insert({
+                staff_id: staffId,
+                type: input.type,
+                title: input.title,
+                body: input.body,
+                work_request_id: input.workRequestId ?? null,
+              })
+              .select("id")
+              .single();
+            if (error) {
+              console.error("notifications insert failed:", error);
+              return false;
+            }
+            const pushed = await sendPushToStaff(sb, staffId, {
+              title: input.title,
+              body: input.body,
+              url: input.url ?? "./index.html#inbox",
+            });
+            if (pushed) {
+              await sb.from("notifications").update({ pushed: true }).eq("id", notif.id);
+            }
+            return true;
+          }
+
+          /** 管理者（admin）と副管理者（subadmin）全員へ。
+           *  戻り値：全員分の通知履歴を登録できたら true（1件でも失敗したら false）。
+           *  呼び出し側で「通知できた前提」のフラグを立てている場合は、
+           *  false のときにフラグを戻して再試行可能にすること。 */
+          export async function notifyAdmins(
+            sb: SupabaseClient,
+            input: NotifyInput,
+          ): Promise<boolean> {
+            const { data: admins, error } = await sb
+              .from("staff")
+              .select("id")
+              .in("role", ["admin", "subadmin"])
+              .eq("active", true);
+            if (error) {
+              console.error("notifyAdmins: staff fetch failed:", error);
+              return false;
+            }
+            let ok = true;
+            for (const a of admins ?? []) {
+              if (!(await notifyStaff(sb, a.id, input))) ok = false;
+            }
+            return ok;
+          }
+
+          /** '2026-12-05' -> '12月5日（金）' （実行環境のタイムゾーンに依存しないよう文字列から直接組み立てる） */
+          export function fmtDateJP(isoDate: string): string {
+            const [y, m, d] = isoDate.split("-").map(Number);
+            const dow = DOW[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+            return `${m}月${d}日（${dow}）`;
+          }
+
+          /** ISO日時を日本時間の「M月D日（曜） H:MM」に整形する。
+           *  Edge Functions は UTC で動くため、+9時間してから UTC ゲッターで読む。 */
+          export function fmtDateTimeJP(iso: string): string {
+            const jst = new Date(new Date(iso).getTime() + 9 * 60 * 60 * 1000);
+            const hhmm = `${jst.getUTCHours()}:${String(jst.getUTCMinutes()).padStart(2, "0")}`;
+            return `${fmtDateJP(jst.toISOString().slice(0, 10))} ${hhmm}`;
+          }
+          EOF_NOTIFY_TS
+          cat > supabase/functions/correction-request-created/index.ts <<'EOF_CRC_TS'
+          // ============================================================
+          // 打刻の訂正依頼が作成されたら、管理者へ通知する
+          // 起動経路:
+          //   A) Database Webhook: correction_requests の INSERT
+          //   B) スタッフアプリからの直接 invoke: body = { correction_request_id }
+          // ============================================================
+          import {
+            adminClient, notifyAdmins, isAuthorized, jsonResponse, corsHeaders, fmtDateTimeJP,
+          } from "../_shared/notify.ts";
+
+          const FIELD_LABEL: Record<string, string> = {
+            clock_in: "出勤", clock_out: "退勤",
+            break_start: "休憩開始", break_end: "休憩終了",
+          };
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            const id = body.record?.id ?? body.correction_request_id;
+            if (!id) return jsonResponse({ error: "correction_request_id required" }, 400);
+
+            const { data: cr, error } = await sb
+              .from("correction_requests")
+              .select("id, staff_id, field, requested_at, reason")
+              .eq("id", id)
+              .single();
+            if (error || !cr) return jsonResponse({ error: "correction_request not found" }, 404);
+
+            // 二重通知の防止：アプリからの直接 invoke と Webhook が両方来ても、
+            // 通知済みフラグを先に立てられた1回だけが通知する（原子的な claim）。
+            const { data: claimed } = await sb
+              .from("correction_requests")
+              .update({ created_notified_at: new Date().toISOString() })
+              .eq("id", cr.id)
+              .is("created_notified_at", null)
+              .select("id");
+            if (!claimed || claimed.length === 0) {
+              return jsonResponse({ ok: true, skipped: "already notified" });
+            }
+
+            const { data: staff } = await sb
+              .from("staff").select("name").eq("id", cr.staff_id).single();
+            const name = staff?.name ?? "スタッフ";
+
+            const notified = await notifyAdmins(sb, {
+              type: "correction_request",
+              title: "打刻の訂正依頼が届いています",
+              body:
+                `${name}さんから訂正依頼です。${FIELD_LABEL[cr.field] ?? cr.field} を ` +
+                `${fmtDateTimeJP(cr.requested_at)} に直したいとのことです。` +
+                (cr.reason ? `\n理由：「${cr.reason}」` : "") +
+                `\nアプリの「お知らせ」で承認・却下できます。`,
+            });
+            if (!notified) {
+              // 通知できなかったら claim を戻し、再実行で通知し直せるようにする
+              await sb.from("correction_requests")
+                .update({ created_notified_at: null }).eq("id", cr.id);
+              return jsonResponse({ error: "notify failed" }, 500);
+            }
+
+            return jsonResponse({ ok: true });
+          });
+          EOF_CRC_TS
+          cat > supabase/functions/correction-request-decided/index.ts <<'EOF_CRD_TS'
+          // ============================================================
+          // 訂正依頼が承認/却下されたら、打刻へ反映し、スタッフへ結果を通知する
+          // 起動経路:
+          //   A) Database Webhook: correction_requests の UPDATE
+          //   B) 管理者操作からの直接 invoke: body = { correction_request_id }
+          // processed_at を先に立てる原子的な claim で多重処理を防止する。
+          // 打刻への反映に失敗した場合は claim を戻してエラーを返し、
+          // 「訂正しました」と誤って通知しない（2026-12-03 修正）。
+          // 2026-12-03 第2弾:
+          //   - attendance.date は営業日（JST 5時前は前日）で決める
+          //   - attendance_id が null（押し忘れ）でも find-or-create で反映する
+          //   - 時刻の前後関係が壊れる訂正は書き込まず、失敗通知を送って 200
+          //   - 対象レコードの所有者（staff_id）チェックを追加
+          // ============================================================
+          import {
+            adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders, fmtDateTimeJP,
+          } from "../_shared/notify.ts";
+
+          const FIELD_LABEL: Record<string, string> = {
+            clock_in: "出勤", clock_out: "退勤",
+            break_start: "休憩開始", break_end: "休憩終了",
+          };
+
+          /** ISO日時を Asia/Tokyo の営業日 'YYYY-MM-DD' にする（5時前は前日）。
+           *  Edge Functions は UTC で動くため、+9時間してから UTC ゲッターで読む。 */
+          function bizDateJST(iso: string): string {
+            const jst = new Date(new Date(iso).getTime() + 9 * 60 * 60 * 1000);
+            if (jst.getUTCHours() < 5) jst.setUTCDate(jst.getUTCDate() - 1);
+            return jst.toISOString().slice(0, 10);
+          }
+
+          interface BreakEntry { start?: string | null; end?: string | null }
+          interface AttendanceRow {
+            id: string;
+            staff_id: string;
+            date: string;
+            clock_in: string | null;
+            clock_out: string | null;
+            breaks: BreakEntry[] | null;
+          }
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            const id = body.record?.id ?? body.correction_request_id;
+            if (!id) return jsonResponse({ error: "correction_request_id required" }, 400);
+
+            const { data: cr, error } = await sb
+              .from("correction_requests")
+              .select("*")
+              .eq("id", id)
+              .single();
+            if (error || !cr) return jsonResponse({ error: "correction_request not found" }, 404);
+            if (cr.status === "pending") return jsonResponse({ ok: true, skipped: "not decided yet" });
+            if (cr.processed_at) return jsonResponse({ ok: true, skipped: "already processed" });
+
+            // 二重処理の防止：processed_at を先に立てる（null のものだけ更新できる＝原子的 claim）
+            const { data: claimed } = await sb
+              .from("correction_requests")
+              .update({ processed_at: new Date().toISOString() })
+              .eq("id", cr.id)
+              .is("processed_at", null)
+              .select("id");
+            if (!claimed || claimed.length === 0) {
+              return jsonResponse({ ok: true, skipped: "already processed" });
+            }
+            // 反映に失敗したら claim を戻し、再処理できるようにする
+            const unclaim = async () => {
+              await sb.from("correction_requests")
+                .update({ processed_at: null }).eq("id", cr.id);
+            };
+
+            const label = FIELD_LABEL[cr.field] ?? cr.field;
+            const whenText = fmtDateTimeJP(cr.requested_at);
+
+            // 反映できない訂正（時刻の前後関係が壊れる等）の通知。
+            // この経路では processed_at は立てたままにし、200 を返す。
+            const notifyFailure = async () => {
+              const ok = await notifyStaff(sb, cr.staff_id, {
+                type: "info",
+                title: "打刻の訂正を反映できませんでした",
+                body: `${label}（${whenText} への訂正）は、時刻の前後関係が合わないため反映できませんでした。管理者にご確認ください。`,
+              });
+              if (!ok) console.error("notifyStaff failed (failure notice):", cr.id);
+            };
+
+            if (cr.status === "approved") {
+              // ---- 対象レコードの特定 ----
+              let att: AttendanceRow | null = null;
+              if (cr.attendance_id) {
+                const { data: found, error: attErr } = await sb
+                  .from("attendance").select("*").eq("id", cr.attendance_id).single();
+                if (attErr || !found) {
+                  await unclaim();
+                  return jsonResponse({ error: "attendance not found" }, 500);
+                }
+                // 所有者チェック：他人の打刻を書き換えない
+                if (found.staff_id !== cr.staff_id) {
+                  return jsonResponse({ error: "attendance owner mismatch" }, 400);
+                }
+                att = found as AttendanceRow;
+              } else {
+                // 押し忘れ（記録なし）の依頼：その営業日のレコードを探し、
+                // 無ければ作ってから適用する（break_end は対象が無いと作れない）。
+                const bdate = bizDateJST(cr.requested_at);
+                const { data: existing } = await sb
+                  .from("attendance").select("*")
+                  .eq("staff_id", cr.staff_id).eq("date", bdate)
+                  .maybeSingle();
+                if (existing) {
+                  att = existing as AttendanceRow;
+                } else if (cr.field === "break_end") {
+                  await notifyFailure();
+                  return jsonResponse({ ok: true, skipped: "no break to close" });
+                } else {
+                  const { data: created, error: cErr } = await sb
+                    .from("attendance")
+                    .insert({
+                      staff_id: cr.staff_id, date: bdate,
+                      clock_in: null, clock_out: null, breaks: [],
+                    })
+                    .select("*")
+                    .single();
+                  if (cErr || !created) {
+                    await unclaim();
+                    return jsonResponse({ error: "attendance create failed" }, 500);
+                  }
+                  att = created as AttendanceRow;
+                }
+              }
+
+              // ---- 適用後の状態を組み立てて検証する ----
+              const breaks: BreakEntry[] = Array.isArray(att.breaks)
+                ? att.breaks.map((b) => ({ ...b }))
+                : [];
+              const merged: AttendanceRow = { ...att, breaks };
+              const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+
+              if (cr.field === "clock_in") {
+                merged.clock_in = cr.requested_at;
+                merged.date = bizDateJST(cr.requested_at); // 営業日で付け替える
+                patch.clock_in = cr.requested_at;
+                patch.date = merged.date;
+              } else if (cr.field === "clock_out") {
+                merged.clock_out = cr.requested_at;
+                patch.clock_out = cr.requested_at;
+              } else if (cr.field === "break_start") {
+                const idx = cr.break_index;
+                if (idx != null && breaks[idx]) {
+                  breaks[idx] = { ...breaks[idx], start: cr.requested_at };
+                } else if (idx == null) {
+                  breaks.push({ start: cr.requested_at, end: null });
+                } else {
+                  await unclaim();
+                  return jsonResponse({ error: "break entry not found" }, 500);
+                }
+                patch.breaks = breaks;
+              } else { // break_end
+                const idx = cr.break_index;
+                if (idx != null && breaks[idx]) {
+                  breaks[idx] = { ...breaks[idx], end: cr.requested_at };
+                } else {
+                  const open = breaks.find((b) => b.start && !b.end);
+                  if (!open) {
+                    await notifyFailure();
+                    return jsonResponse({ ok: true, skipped: "no open break" });
+                  }
+                  open.end = cr.requested_at;
+                }
+                patch.breaks = breaks;
+              }
+
+              // 前後関係の検証：壊れる訂正は書き込まない
+              const t = (v: string | null) => (v ? new Date(v).getTime() : null);
+              const ci = t(merged.clock_in), co = t(merged.clock_out);
+              let valid = true;
+              if (ci != null && co != null && !(ci < co)) valid = false;
+              for (const b of merged.breaks ?? []) {
+                const bs = t(b.start ?? null), be = t(b.end ?? null);
+                if (bs != null && be != null && !(bs < be)) valid = false;
+              }
+              if (!valid) {
+                await notifyFailure();
+                return jsonResponse({ ok: true, skipped: "invalid time order" });
+              }
+
+              const { error: updErr } = await sb.from("attendance").update(patch).eq("id", att.id);
+              if (updErr) {
+                // 日付の付け替えで unique(staff_id, date) に衝突した場合は失敗通知の経路へ
+                if ((updErr as { code?: string }).code === "23505") {
+                  await notifyFailure();
+                  return jsonResponse({ ok: true, skipped: "date conflict" });
+                }
+                await unclaim();
+                return jsonResponse({ error: "attendance update failed" }, 500);
+              }
+
+              const okApproved = await notifyStaff(sb, cr.staff_id, {
+                type: "correction_approved",
+                title: "打刻の訂正が承認されました",
+                body: `${label} を ${whenText} に訂正しました。確認ありがとうございます。`,
+              });
+              if (!okApproved) console.error("notifyStaff failed (approved notice):", cr.id);
+            } else {
+              const okRejected = await notifyStaff(sb, cr.staff_id, {
+                type: "correction_rejected",
+                title: "打刻の訂正依頼が却下されました",
+                body: `${label}（${whenText} への訂正）は却下されました。心当たりがあれば神坂さんか柳村さんに直接聞いてね。`,
+              });
+              if (!okRejected) console.error("notifyStaff failed (rejected notice):", cr.id);
+            }
+
+            return jsonResponse({ ok: true });
+          });
+          EOF_CRD_TS
+      - name: Run SQL fix (staff RLS, toshikoshi, guards)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          sql = open("fix-round2.sql", encoding="utf-8").read()
+          req = urllib.request.Request(
+              f"https://api.supabase.com/v1/projects/{REF}/database/query",
+              data=json.dumps({"query": sql}).encode(),
+              headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+              method="POST")
+          with urllib.request.urlopen(req, timeout=120) as r:
+              print("SQL result:", r.read().decode()[:500])
+          print("FIX_ROUND2_SQL_DONE")
+          PYEOF
+      - name: Deploy correction functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase link --project-ref wdbkdwhtocbdaufxufqs
+          supabase functions deploy correction-request-created --no-verify-jwt --yes
+          supabase functions deploy correction-request-decided --no-verify-jwt --yes
+          echo FIX_ROUND2_DONE
