@@ -37,6 +37,8 @@ const pad = (n) => String(n).padStart(2, "0");
 const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const fmtYen = (n) => "¥" + Math.round(n).toLocaleString("ja-JP");
 const fmtHM = (min) => { const t = Math.round(min); return `${Math.floor(t / 60)}時間${pad(t % 60)}分`; };
+// 保険料の端数処理（50銭以下は切り捨て、50銭超は切り上げ。所得税には使わない）
+const insRound = (x) => { const f = Math.floor(x); return (x - f) > 0.5 ? f + 1 : f; };
 const esc = (s) => String(s?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 function toast(msg) {
 const t = $("toast"); t.textContent = msg; t.classList.add("show");
@@ -50,34 +52,33 @@ const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 const ROSTER = [
 // name, short(苗字), role, canCook, wage, その他手当まわりのサンプル値
 ["神坂春貴", "神坂", "admin", true, 0],
-["柳村奎弥", "柳村", "subadmin", true, 1250],
+["柳村奎弥", "柳村", "subadmin", true, 1300],
 ["沼口健太郎", "沼口", "staff", true, 1085],
 ["山口直也", "山口", "staff", true, 1085],
-["黒木一真", "黒木", "staff", true, 1150],
+["黒木一真", "黒木", "staff", true, 1100],
 ["妹尾里佳", "妹尾", "staff", false, 1085],
 ["神坂凛", "神坂", "staff", false, 1085],
 ["島本蒼", "島本", "staff", false, 1085],
-["阿久井真奈美", "阿久井", "staff", false, 1500],
+["阿久井真奈美", "阿久井", "staff", false, 1400],
 ["吉村汐織", "吉村", "staff", false, 1085],
 ["矢野恵", "矢野", "staff", false, 1085],
 ["福島妙子", "福島", "staff", false, 1085],
 ["打刻用iPad", "iPad", "kiosk", false, 0]
 ];
-// 社員（月給制）の固定給。柳村奎弥（マネージャー）・島本蒼（BAR OK ROCK店長）。
-// 金額は確定値。基本給は最低賃金対応のため2026年11月分から185,000円
-// （2026年10月実績明細では177,320円）。深夜手当（固定額）も11月分から
-// 27,000円に改定（2026年10月実績明細では25,790円）。
-// drink はドリンクバックのサンプル値。
+// 社員（月給制）の固定給サンプル。柳村奎弥（マネージャー）・島本蒼（BAR OK ROCK店長）。
+// ★ここの金額はデモ用のダミー値。本番計算のデフォルトとしては使われておらず
+// （参照は seedDemo のみ）、本番の金額は staff テーブルの値を使う。
+// 実額をここに書かないこと。drink はドリンクバックのサンプル値。
 const SALARY = {
-"柳村奎弥": { base: 185000, position: 10000, night: 27000, deemed: 10000, transport: 0, drink: 10800, si: false},
-"島本蒼": { base: 185000, position: 10000, night: 27000, deemed: 10000, transport: 5000, drink: 5400, si: true}
+"柳村奎弥": { base: 200000, position: 20000, night: 30000, deemed: 20000, transport: 0, drink: 10000, si: false},
+"島本蒼": { base: 200000, position: 20000, night: 30000, deemed: 20000, transport: 10000, drink: 5000, si: true}
 };
 function seedDemo() {
 const staff = ROSTER.map((r, i) => ({
 id: "demo-" + (i + 1), name: r[0], short: r[1], role: r[2], can_cook: r[3],
 hourly_wage: r[4] || PR.defaultHourlyWage,
-night_included: r[0] === "阿久井真奈美", // 阿久井は時給1500円（深夜手当込み）
-quota_wage: (r[0] === "山口直也" || r[0] === "沼口健太郎")? 1500: null, // ノルマ達成時の時給
+night_included: r[0] === "阿久井真奈美", // 阿久井は時給に深夜手当込み
+quota_wage: (r[0] === "山口直也" || r[0] === "沼口健太郎")? 1600: null, // ノルマ達成時の時給（ダミー値）
 quota_threshold: (r[0] === "山口直也" || r[0] === "沼口健太郎")? 3000000: null,
 cross_allowance: (r[0] === "柳村奎弥" || r[0] === "島本蒼")? 3000: null, // 辛麺屋出勤手当（1日あたり、所定時間外賃金として支給）
 pay_type: SALARY[r[0]]? "salary": "hourly", // 給与形態（社員は月給制）
@@ -177,25 +178,31 @@ const saveDemo = () => { if (DEMO) localStorage.setItem("hk_payroll_demo_db", JS
 // 読み取り系はスタッフ用アプリの DB と同じ実装。
 // ============================================================
 const DB = {
+lastReadError: null, // 読み取り失敗の記録（描画側で一度だけ知らせてクリアする）
 async listStaff() {
 if (DEMO) return demoDB.staff.filter((s) => s.active);
-const { data} = await sb.from("staff").select("*").eq("active", true).order("sort_order");
+const { data, error } = await sb.from("staff").select("*").eq("active", true).order("sort_order");
+if (error) DB.lastReadError = error;
 return data || [];
 },
 async staffByAuthUser(userId) {
-const { data} = await sb.from("staff").select("*").eq("auth_user_id", userId).single();
+const { data, error } = await sb.from("staff").select("*").eq("auth_user_id", userId).single();
+// 「行がない」(PGRST116) は未登録ユーザーの通常経路なので読み取り失敗に数えない
+if (error && error.code!== "PGRST116") DB.lastReadError = error;
 return data;
 },
 async myAttendanceMonth(staffId, y, m) {
 const from = fmtDate(new Date(y, m, 1)), to = fmtDate(new Date(y, m + 1, 0));
 if (DEMO) return demoDB.attendance.filter((a) => a.staff_id === staffId && a.date >= from && a.date <= to);
-const { data} = await sb.from("attendance").select("*").eq("staff_id", staffId).gte("date", from).lte("date", to);
+const { data, error } = await sb.from("attendance").select("*").eq("staff_id", staffId).gte("date", from).lte("date", to);
+if (error) DB.lastReadError = error;
 return data || [];
 },
 async listShifts(y, m) {
 const from = fmtDate(new Date(y, m, 1)), to = fmtDate(new Date(y, m + 1, 0));
 if (DEMO) return demoDB.shifts.filter((s) => s.date >= from && s.date <= to);
-const { data} = await sb.from("shifts").select("*").gte("date", from).lte("date", to);
+const { data, error } = await sb.from("shifts").select("*").gte("date", from).lte("date", to);
+if (error) DB.lastReadError = error;
 return data || [];
 },
 async getMonthlySales(y, m) {
@@ -205,11 +212,13 @@ if (DEMO) {
 const r = (demoDB.monthly_sales || []).find((x) => x.month === monthStr);
 return r? r.sales: null;
 }
-const { data} = await sb.from("monthly_sales").select("sales").eq("month", monthStr).maybeSingle();
+const { data, error } = await sb.from("monthly_sales").select("sales").eq("month", monthStr).maybeSingle();
+if (error) DB.lastReadError = error;
 return data? data.sales: null;
 },
 async listPendingImports() {
-const { data } = await sb.from("profile_imports").select("*").eq("used", false).order("created_at", { ascending: false });
+const { data, error } = await sb.from("profile_imports").select("*").eq("used", false).order("created_at", { ascending: false });
+if (error) DB.lastReadError = error;
 return data || [];
 },
 async markImportUsed(id) {
@@ -217,8 +226,10 @@ const { error } = await sb.from("profile_imports").update({ used: true }).eq("id
 return error || null;
 },
 async getStaffPrivate(staffId) {
-const { data } = await sb.from("staff_private").select("*").eq("staff_id", staffId).maybeSingle();
-return data || null;
+// 失敗時は { data: null, error } を返す（呼び出し側で null 上書きによる消去を防ぐため）
+const { data, error } = await sb.from("staff_private").select("*").eq("staff_id", staffId).maybeSingle();
+if (error) { DB.lastReadError = error; return { data: null, error }; }
+return { data: data || null, error: null };
 },
 async upsertStaffPrivate(staffId, myNumber) {
 const { error } = await sb.from("staff_private").upsert({ staff_id: staffId, my_number: myNumber, updated_at: new Date().toISOString() }, { onConflict: "staff_id" });
@@ -226,7 +237,8 @@ return error || null;
 },
 async listAllStaff() {
 if (DEMO) return demoDB.staff.slice();
-const { data } = await sb.from("staff").select("*").order("sort_order");
+const { data, error } = await sb.from("staff").select("*").order("sort_order");
+if (error) DB.lastReadError = error;
 return data || [];
 },
 async updateStaff(id, fields) {
@@ -243,7 +255,8 @@ const { error } = await sb.from("payroll_history").update(row).eq("id", id);
 return error || null;
 },
 async listPayrollHistoryAll() {
-const { data } = await sb.from("payroll_history").select("*").order("month", { ascending: false }).order("name");
+const { data, error } = await sb.from("payroll_history").select("*").order("month", { ascending: false }).order("name");
+if (error) DB.lastReadError = error;
 return data || [];
 },
 async deletePayrollHistory(id) {
@@ -254,7 +267,8 @@ async listPayrollHistory(y, m) {
 // 過去の給与実績（以前の給料アプリから取り込んだ確定値）。payroll_history テーブル
 if (DEMO) return [];
 const monthStr = `${y}-${pad(m + 1)}-01`;
-const { data } = await sb.from("payroll_history").select("*").eq("month", monthStr).order("net", { ascending: false });
+const { data, error } = await sb.from("payroll_history").select("*").eq("month", monthStr).order("net", { ascending: false });
+if (error) DB.lastReadError = error;
 return data || [];
 },
 async setMonthlySales(y, m, sales) {
@@ -285,6 +299,13 @@ const { error } = await sb.from("staff").update(fields).eq("id", staffId);
 return error;
 }
 };
+
+// 読み取り失敗が記録されていたら一度だけ知らせてクリアする
+function notifyReadError() {
+if (!DB.lastReadError) return;
+DB.lastReadError = null;
+toast("データの読み取りに失敗しました。表示が不完全な可能性があります");
+}
 
 // ============================================================
 // 給与計算（スタッフ用アプリの app.js からそのまま移植）
@@ -353,15 +374,27 @@ const records = await DB.myAttendanceMonth(staff.id, y, m);
 const openRecords = staff.pay_type === "salary"? []:
 records.filter((r) => r.clock_in &&!r.clock_out).map((r) => r.date);
 let workMin = 0, nightMin = 0, otMin = 0, days = 0;
+const invalidRecords = []; // 退勤が出勤より前など、労働時間が負になる異常レコードの日付
+const weekMap = new Map(); // 週40時間超割増用：日曜始まりの週ごとの { work, ot } 集計
 records.forEach((rec) => {
 const segs = segmentsOf(rec);
 if (!segs.length) return;
 days++;
-const w = segs.reduce((a, [s, e]) => a + (e - s) / 60000, 0);
+let w = segs.reduce((a, [s, e]) => a + (e - s) / 60000, 0);
+if (w < 0) { invalidRecords.push(rec.date); w = 0; } // 異常な時刻は0分に clamp し、警告用に日付を残す
 workMin += w;
 nightMin += nightMinutes(segs);
-otMin += Math.max(0, w - 480);
+const dayOt = Math.max(0, w - 480);
+otMin += dayOt;
+const dObj = new Date(rec.date + "T00:00:00");
+const wkKey = fmtDate(new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate() - dObj.getDay()));
+const agg = weekMap.get(wkKey) || { work: 0, ot: 0 };
+agg.work += w; agg.ot += dayOt;
+weekMap.set(wkKey, agg);
 });
+// 週割増の対象分：（週の労働分 − その週の日次OT分）が 2400分（40時間）を超えた分
+let weekOtMin = 0;
+weekMap.forEach((agg) => { weekOtMin += Math.max(0, (agg.work - agg.ot) - 2400); });
 // 辛麺屋出勤手当（cross_allowance が設定されたスタッフのみ：柳村・島本）：
 // 基本BAR勤務のため、辛麺屋に出勤した日は1日あたり cross_allowance 円を
 // 所定時間外賃金として支給する。日数は「その月に打刻（出勤タップ）の記録が
@@ -422,7 +455,7 @@ wage = staff.quota_wage; nightIncluded = true; quotaState = "achieved";
 }
 const basePay = Math.round((workMin / 60) * wage);
 const nightPay = nightIncluded? 0: Math.round((nightMin / 60) * wage * PR.nightPremiumRate);
-const otPremium = Math.round((otMin / 60) * wage * PR.overtimePremiumRate);
+const otPremium = Math.round(((otMin + weekOtMin) / 60) * wage * PR.overtimePremiumRate); // 日次OT＋週40時間超を合算
 const otherItems = [...(staff.other_allowances || [])];
 if (otPremium > 0) otherItems.push({ label: "所定時間外割増", amount: otPremium});
 if (crossPay > 0) otherItems.push({ label: "所定時間外賃金", amount: crossPay});
@@ -439,11 +472,11 @@ earnings = [
 const gross = earnings.reduce((a, e) => a + e.amount, 0);
 let health = 0, pension = 0, child = 0;
 if (siEnrolled) {
-health = Math.round(gross * PR.healthInsuranceRate);
-pension = Math.round(gross * PR.pensionRate);
-child = Math.round(gross * PR.childSupportRate);
+health = insRound(gross * PR.healthInsuranceRate);
+pension = insRound(gross * PR.pensionRate);
+child = insRound(gross * PR.childSupportRate);
 }
-const emp = staff.employment_insurance_enrolled? Math.round(gross * PR.employmentInsuranceRate): 0;
+const emp = staff.employment_insurance_enrolled? insRound(gross * PR.employmentInsuranceRate): 0;
 const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0);
 const deductions = [
 { label: "健康保険料", amount: health},
@@ -456,7 +489,7 @@ const deductions = [
 ];
 const dedTotal = deductions.reduce((a, d) => a + d.amount, 0);
 return {
-days, workMin, otMin, earnings, gross, deductions, dedTotal, openRecords,
+days, workMin, otMin, weekOtMin, invalidRecords, earnings, gross, deductions, dedTotal, openRecords,
 wage, nightIncluded, quotaState, monthSales,
 crossDays, crossRate, crossPay, payType: isSalary? "salary": "hourly",
 net: gross - dedTotal,
@@ -503,6 +536,7 @@ $("view-login").style.display = "none";
 $("view-blocked").classList.remove("active");
 $("view-blocked").style.display = "none";
 $("app-shell").style.display = "block";
+if (DEMO) $("demo-banner").style.display = "block";
 const now = new Date();
 const greet = now.getHours() < 11? "おはようございます": now.getHours() < 17? "こんにちは": "こんばんは";
 $("hello-name").textContent = `${greet}、${ME.name}さん`;
@@ -511,6 +545,7 @@ await renderAll();
 await renderHistory();
 await renderSettings();
 await refreshHistSide();
+notifyReadError();
 navStack.length = 0;
 activateView("home");
 }
@@ -602,12 +637,25 @@ if (view.m > 11) { view.m = 0; view.y++;}
 }
 $("pay-prev").addEventListener("click", async () => { shiftMonth(-1); await renderAll();});
 $("pay-next").addEventListener("click", async () => { shiftMonth(1); await renderAll();});
+// 給与一覧の月移動は 2026年11月〜翌月 の範囲に制限する（範囲端ではボタンを無効化）
+function updatePayNav() {
+const nowD = new Date();
+const minIdx = 2026 * 12 + 10; // 2026年11月
+const maxIdx = nowD.getFullYear() * 12 + nowD.getMonth() + 1; // 翌月
+const cur = view.y * 12 + view.m;
+const prev = $("pay-prev"), next = $("pay-next");
+prev.disabled = cur <= minIdx;
+next.disabled = cur >= maxIdx;
+prev.style.opacity = prev.disabled? "0.35": "";
+next.style.opacity = next.disabled? "0.35": "";
+}
 
 async function renderAll() {
 $("pay-month-title").textContent = `${view.y}年${view.m + 1}月分`;
 await renderQuota();
 await renderPayrolls();
 await renderSales();
+updatePayNav();
 }
 
 // ---------- ノルマ状況（山口・沼口） ----------
@@ -645,7 +693,7 @@ payrolls.push({ staff: s, p: await computePayroll(s, view.y, view.m)});
 $("pay-list").innerHTML = payrolls.map(({ staff: s, p}, i) =>
 `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
 <span><span class="pname">${esc(s.name)}</span><br>
-<span class="adm-pay-sub">${p.days}日／${fmtHM(p.workMin)}／支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}${p.openRecords && p.openRecords.length? `／⚠退勤なし${p.openRecords.length}日`: ""}</span></span>
+<span class="adm-pay-sub">${p.days}日／${fmtHM(p.workMin)}／支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}${p.openRecords && p.openRecords.length? `／⚠退勤なし${p.openRecords.length}日`: ""}${p.invalidRecords && p.invalidRecords.length? `／⚠時刻異常${p.invalidRecords.length}日`: ""}</span></span>
 <span class="pnet">${fmtYen(p.net)}</span>
 </button>`).join("");
 $("pay-list").querySelectorAll("[data-pay-idx]").forEach((b) =>
@@ -666,12 +714,21 @@ const idx = payrolls.findIndex((x) => x.staff.id === detailId);
 if (idx >= 0) renderDetail(idx);
 else { detailId = null; $("pay-detail").innerHTML = "";}
 }
+notifyReadError();
 }
 
 // ---------- 個人明細 ----------
+// CSV・コピー・印刷で使う警告テキスト（例：⚠退勤なし2日／⚠時刻異常1日）
+function warnTextFor(p) {
+const w = [];
+if (p.openRecords && p.openRecords.length) w.push(`⚠退勤なし${p.openRecords.length}日`);
+if (p.invalidRecords && p.invalidRecords.length) w.push(`⚠時刻異常${p.invalidRecords.length}日`);
+return w.join("／");
+}
 function remarksFor(s, p) {
 const lines = [`所属店舗：${esc(s.shop_name || "辛麺屋 物語 中町本店")}`];
 if (p.openRecords && p.openRecords.length) lines.push(`⚠ 退勤打刻がない日があります（${p.openRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日の給与は計算に入っていません。`);
+if (p.invalidRecords && p.invalidRecords.length) lines.push(`⚠ 時刻が異常な打刻があります（${p.invalidRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日は0分として計算しています。`);
 if (p.crossPay > 0) lines.push(`辛麺屋出勤手当 ${fmtYen(p.crossRate)} × ${p.crossDays}日分を、所定時間外賃金として加算しています。`);
 if (p.payType === "salary") lines.push(`社員（月給制）のため、固定給（基本給＋各種手当）で計算しています。`);
 if (p.quotaState === "achieved") lines.push(`今月はノルマ達成のため、時給${fmtYen(p.wage)}（深夜手当込み）で計算しています。`);
@@ -816,6 +873,7 @@ L.push("");
 p.deductions.forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
 L.push(`控除合計：${fmtYen(p.dedTotal)}`);
 L.push(`差引支給額：${fmtYen(p.net)}`);
+L.push(`支払予定日：${view.m + 2 > 12? 1: view.m + 2}月${PR.payDay}日`);
 if (p.crossPay > 0) L.push(`辛麺屋出勤手当：${fmtYen(p.crossRate)} × ${p.crossDays}日（所定時間外賃金として支給）`);
 if (p.payType === "salary") L.push(`社員（月給制）のため、固定給で計算しています`);
 L.push(`備考：所属店舗 ${s.shop_name || "辛麺屋 物語 中町本店"}`);
@@ -841,7 +899,7 @@ td.num{text-align:right}
 tr.total td{font-weight:800;background:#F7F2EC}
 h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8px}
 .net{text-align:center;border:2px solid #222;padding:12px;margin:16px 0}
-.net.amt{font-size:26px;font-weight:900}
+.net .amt{font-size:26px;font-weight:900}
 .foot{text-align:right;margin-top:24px;font-weight:700}
 </style></head><body>
 <h1>給料支払明細書（${view.y}年${view.m + 1}月分）</h1>
@@ -856,7 +914,7 @@ h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8
 <h2>控除額</h2>
 <table>${trs(p.deductions, "控除合計", p.dedTotal)}</table>
 <div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
-<div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です</div>
+<div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
 <div class="foot">株式会社H&Kグループ</div>
 <script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
 </body></html>`);
@@ -866,24 +924,30 @@ w.document.close();
 // ---------- 税理士送付用の一括出力 ----------
 const PAYROLL_CSV_COLS = ["氏名", "労働日数", "労働時間", "所定時間外労働",
 "基本給", "役職手当", "深夜手当", "みなし残業", "交通費", "ドリンクバック",
-"所定時間外賃金", "その他手当", "支給合計",
+"所定時間外賃金", "所定時間外割増", "その他手当", "支給合計",
 "健康保険料", "厚生年金", "雇用保険料", "所得税", "子ども・子育て支援金",
-"前払金", "住民税", "控除合計", "差引支給額"];
+"前払金", "住民税", "控除合計", "差引支給額", "備考"];
+const CSV_EARN_COLS = ["基本給", "役職手当", "深夜手当", "みなし残業", "交通費", "ドリンクバック", "所定時間外賃金", "所定時間外割増"];
+const CSV_DED_COLS = ["健康保険料", "厚生年金", "雇用保険料", "所得税", "子ども・子育て支援金", "前払金", "住民税"];
+function csvEarnOf(p, label) { const e = p.earnings.find((x) => x.label === label); return e? e.amount: 0; }
+function csvDedOf(p, label) { const d = p.deductions.find((x) => x.label === label); return d? d.amount: 0; }
+function csvOtherOf(p) { return p.earnings.filter((e) =>!CSV_EARN_COLS.includes(e.label)).reduce((a, e) => a + e.amount, 0); }
 function payrollCsvRow(s, p) {
-const earn = (label) => { const e = p.earnings.find((x) => x.label === label); return e? e.amount: 0;};
-const known = ["基本給", "役職手当", "深夜手当", "みなし残業", "交通費", "ドリンクバック", "所定時間外賃金"];
-const other = p.earnings.filter((e) =>!known.includes(e.label)).reduce((a, e) => a + e.amount, 0);
-const ded = (label) => { const d = p.deductions.find((x) => x.label === label); return d? d.amount: 0;};
 return [s.name, p.days, fmtHM(p.workMin), fmtHM(p.otMin),
-earn("基本給"), earn("役職手当"), earn("深夜手当"), earn("みなし残業"),
-earn("交通費"), earn("ドリンクバック"), earn("所定時間外賃金"), other, p.gross,
-ded("健康保険料"), ded("厚生年金"), ded("雇用保険料"), ded("所得税"),
-ded("子ども・子育て支援金"), ded("前払金"), ded("住民税"), p.dedTotal, p.net];
+...CSV_EARN_COLS.map((c) => csvEarnOf(p, c)), csvOtherOf(p), p.gross,
+...CSV_DED_COLS.map((c) => csvDedOf(p, c)), p.dedTotal, p.net, warnTextFor(p)];
+}
+function payrollCsvTotalRow() {
+const sum = (fn) => payrolls.reduce((a, x) => a + fn(x.p), 0);
+return ["合計", sum((p) => p.days), "", "",
+...CSV_EARN_COLS.map((c) => sum((p) => csvEarnOf(p, c))), sum(csvOtherOf), sum((p) => p.gross),
+...CSV_DED_COLS.map((c) => sum((p) => csvDedOf(p, c))), sum((p) => p.dedTotal), sum((p) => p.net), ""];
 }
 function buildPayrollCsv() {
 const escCsv = (v) => { const t = String(v); return /[",\n]/.test(t)? `"${t.replace(/"/g, '""')}"`: t;};
 const lines = [PAYROLL_CSV_COLS.join(",")];
 payrolls.forEach(({ staff: s, p}) => lines.push(payrollCsvRow(s, p).map(escCsv).join(",")));
+lines.push(payrollCsvTotalRow().map(escCsv).join(","));
 return lines.join("\r\n");
 }
 function payrollAllText() {
@@ -896,6 +960,8 @@ L.push(`支給合計：${fmtYen(p.gross)}`);
 p.deductions.forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
 L.push(`控除合計：${fmtYen(p.dedTotal)}`);
 L.push(`差引支給額：${fmtYen(p.net)}`);
+const warn = warnTextFor(p);
+if (warn) L.push(`備考：${warn}`);
 L.push("");
 });
 return L.join("\n");
@@ -961,6 +1027,7 @@ $("hist-detail").innerHTML = "";
 if (!histRows.length) {
 $("hist-list").innerHTML = `<p class="hint">この月の実績データはありません。</p>`;
 $("hist-totals").innerHTML = "";
+notifyReadError();
 return;
 }
 $("hist-list").innerHTML = histRows.map((r, i) =>
@@ -976,12 +1043,15 @@ const tD = histRows.reduce((a, r) => a + r.ded_total, 0);
 const tN = histRows.reduce((a, r) => a + r.net, 0);
 const tGK = histRows.filter((r) => shopGroup(r.shop) === "kara").reduce((a, r) => a + r.gross, 0);
 const tGB = histRows.filter((r) => shopGroup(r.shop) === "bar").reduce((a, r) => a + r.gross, 0);
+const tGO = histRows.filter((r) => shopGroup(r.shop) === "other").reduce((a, r) => a + r.gross, 0);
 $("hist-totals").innerHTML =
 `<div class="t-row"><span>支給（辛麺屋 物語）</span><span>${fmtYen(tGK)}</span></div>` +
 `<div class="t-row"><span>支給（BAR OK ROCK）</span><span>${fmtYen(tGB)}</span></div>` +
+(tGO? `<div class="t-row"><span>支給（所属なし）</span><span>${fmtYen(tGO)}</span></div>`: "") +
 `<div class="t-row"><span>支給合計（全員）</span><span>${fmtYen(tG)}</span></div>` +
 `<div class="t-row"><span>控除合計（全員）</span><span>${fmtYen(tD)}</span></div>` +
 `<div class="t-row t-net"><span>差引支給額（全員）</span><span>${fmtYen(tN)}</span></div>`;
+notifyReadError();
 }
 function histTextFor(r) {
 const L = [];
@@ -1065,6 +1135,10 @@ const row = [r.name, r.shop || "", r.days == null? "": r.days, r.work_min == nul
 ...dedLabels.map((k) => (r.ded || {})[k] == null? "": (r.ded || {})[k]), r.ded_total, r.net, r.note || ""];
 lines.push(row.map(escCsv).join(","));
 });
+const sumCol = (fn) => histRows.reduce((a, r) => a + fn(r), 0);
+lines.push(["合計", "", sumCol((r) => r.days || 0), "", "",
+...payLabels.map((k) => sumCol((r) => (r.pay || {})[k] || 0)), sumCol((r) => r.gross),
+...dedLabels.map((k) => sumCol((r) => (r.ded || {})[k] || 0)), sumCol((r) => r.ded_total), sumCol((r) => r.net), ""].map(escCsv).join(","));
 return lines.join("\r\n");
 }
 $("btn-hist-csv").addEventListener("click", () => {
@@ -1331,6 +1405,7 @@ o.count++; o.gross += r.gross; o.ded += r.ded_total; o.net += r.net;
 const g = shopGroup(r.shop);
 if (g === "kara") { o.karaGross = (o.karaGross || 0) + r.gross; o.karaNet = (o.karaNet || 0) + r.net; }
 if (g === "bar") { o.barGross = (o.barGross || 0) + r.gross; o.barNet = (o.barNet || 0) + r.net; }
+if (g === "other") { o.otherGross = (o.otherGross || 0) + r.gross; o.otherNet = (o.otherNet || 0) + r.net; }
 });
 return byMonth;
 }
@@ -1388,29 +1463,30 @@ const tG = histAll.reduce((a, r) => a + r.gross, 0), tD = histAll.reduce((a, r) 
 const yearOf = (k) => k.slice(0, 4);
 const yearSum = (y) => keys.filter((k) => yearOf(k) === y).reduce((a, k) => {
 const o = byMonth.get(k);
-a.count += o.count; a.kara += o.karaGross || 0; a.bar += o.barGross || 0; a.gross += o.gross; a.net += o.net;
+a.count += o.count; a.kara += o.karaGross || 0; a.bar += o.barGross || 0; a.other += o.otherGross || 0; a.gross += o.gross; a.net += o.net;
 return a;
-}, { count: 0, kara: 0, bar: 0, gross: 0, net: 0 });
+}, { count: 0, kara: 0, bar: 0, other: 0, gross: 0, net: 0 });
 let lastYear = "";
 let monthsHtml = "";
 keys.forEach((k) => {
 const o = byMonth.get(k);
 const y = yearOf(k);
 if (y !== lastYear) {
-if (lastYear) { const s = yearSum(lastYear); monthsHtml += `<div class="t-row year-sum"><span>${lastYear}年の合計（${s.count}件）</span><span style="text-align:right">辛麺屋 ${fmtYen(s.kara)}／BAR ${fmtYen(s.bar)}<br>支給 ${fmtYen(s.gross)}／差引 <b>${fmtYen(s.net)}</b></span></div>`; }
+if (lastYear) { const s = yearSum(lastYear); monthsHtml += `<div class="t-row year-sum"><span>${lastYear}年の合計（${s.count}件）</span><span style="text-align:right">辛麺屋 ${fmtYen(s.kara)}／BAR ${fmtYen(s.bar)}${s.other? `／所属なし ${fmtYen(s.other)}`: ""}<br>支給 ${fmtYen(s.gross)}／差引 <b>${fmtYen(s.net)}</b></span></div>`; }
 monthsHtml += `<h4 class="year-label">${y}年</h4>`;
 lastYear = y;
 }
 monthsHtml += `<div class="t-row" style="padding:10px 0;border-bottom:1px solid var(--line)">
 <span>${Number(k.slice(5, 7))}月（${o.count}件）</span>
-<span style="text-align:right">辛麺屋 支給 ${fmtYen(o.karaGross || 0)}<br>BAR 支給 ${fmtYen(o.barGross || 0)}<br>合計 支給 ${fmtYen(o.gross)}／差引 <b>${fmtYen(o.net)}</b></span></div>`;
+<span style="text-align:right">辛麺屋 支給 ${fmtYen(o.karaGross || 0)}<br>BAR 支給 ${fmtYen(o.barGross || 0)}${o.otherGross? `<br>所属なし 支給 ${fmtYen(o.otherGross)}`: ""}<br>合計 支給 ${fmtYen(o.gross)}／差引 <b>${fmtYen(o.net)}</b></span></div>`;
 });
-if (lastYear) { const s = yearSum(lastYear); monthsHtml += `<div class="t-row year-sum"><span>${lastYear}年の合計（${s.count}件）</span><span style="text-align:right">辛麺屋 ${fmtYen(s.kara)}／BAR ${fmtYen(s.bar)}<br>支給 ${fmtYen(s.gross)}／差引 <b>${fmtYen(s.net)}</b></span></div>`; }
+if (lastYear) { const s = yearSum(lastYear); monthsHtml += `<div class="t-row year-sum"><span>${lastYear}年の合計（${s.count}件）</span><span style="text-align:right">辛麺屋 ${fmtYen(s.kara)}／BAR ${fmtYen(s.bar)}${s.other? `／所属なし ${fmtYen(s.other)}`: ""}<br>支給 ${fmtYen(s.gross)}／差引 <b>${fmtYen(s.net)}</b></span></div>`; }
 $("summary-body").innerHTML =
 monthsHtml +
 `<div class="pay-totals" style="margin-top:12px">
 <div class="t-row"><span>辛麺屋 物語の支給合計（全期間）</span><span>${fmtYen(histAll.filter((r) => shopGroup(r.shop) === "kara").reduce((a, r) => a + r.gross, 0))}</span></div>
 <div class="t-row"><span>BAR OK ROCKの支給合計（全期間）</span><span>${fmtYen(histAll.filter((r) => shopGroup(r.shop) === "bar").reduce((a, r) => a + r.gross, 0))}</span></div>
+${histAll.some((r) => shopGroup(r.shop) === "other")? `<div class="t-row"><span>所属なしの支給合計（全期間）</span><span>${fmtYen(histAll.filter((r) => shopGroup(r.shop) === "other").reduce((a, r) => a + r.gross, 0))}</span></div>`: ""}
 <div class="t-row"><span>全期間の支給合計</span><span>${fmtYen(tG)}</span></div>
 <div class="t-row"><span>全期間の控除合計</span><span>${fmtYen(tD)}</span></div>
 <div class="t-row t-net"><span>全期間の差引合計</span><span>${fmtYen(tN)}</span></div>
@@ -1418,10 +1494,10 @@ monthsHtml +
 <button class="btn-ghost" id="summary-csv" type="button" style="width:100%;margin-top:12px">月別合計をCSVで出す</button>`;
 $("summary-csv").addEventListener("click", () => {
 const escCsv = (v) => `"${String(v == null? "": v).replace(/"/g, '""')}"`;
-const lines = [["年月", "件数", "辛麺屋支給", "BAR支給", "支給合計", "控除合計", "差引合計"].join(",")];
+const lines = [["年月", "件数", "辛麺屋支給", "BAR支給", "所属なし支給", "支給合計", "控除合計", "差引合計"].join(",")];
 [...byMonth.keys()].sort().forEach((k) => {
 const o = byMonth.get(k);
-lines.push([`${k.slice(0, 4)}年${Number(k.slice(5, 7))}月`, o.count, o.karaGross || 0, o.barGross || 0, o.gross, o.ded, o.net].map(escCsv).join(","));
+lines.push([`${k.slice(0, 4)}年${Number(k.slice(5, 7))}月`, o.count, o.karaGross || 0, o.barGross || 0, o.otherGross || 0, o.gross, o.ded, o.net].map(escCsv).join(","));
 });
 const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
 const a = document.createElement("a");
@@ -1452,7 +1528,7 @@ const slip = ({ staff: s, p }) => `<section>
 <h2>控除額</h2>
 <table>${trs(p.deductions, "控除合計", p.dedTotal)}</table>
 <div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
-<div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です</div>
+<div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
 <div class="foot">株式会社H&Kグループ</div>
 </section>`;
 w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
@@ -1579,9 +1655,12 @@ return `<h3 class="sec-label">${DEPT_LABEL[g]}</h3>` + setGroups[g].map(([s, i])
 $("staff-settings-list").querySelectorAll("[data-set-idx]").forEach((b) =>
 b.addEventListener("click", () => renderSettingsForm(Number(b.dataset.setIdx))));
 }
+let pendingImport = null; // 履歴書取込の使用済みマーク用 { id, staffId }（対象スタッフに紐付けて保持）
 function renderSettingsForm(idx) {
 const s = allStaff[idx];
 if (!s) return;
+pendingImport = null; // 設定画面を開き直したら保留中の取込はクリアする
+let myNumberFailed = false; // マイナンバー読み取り失敗時は保存で staff_private を触らない
 const num = (id, label, val, ph) => `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="number" inputmode="numeric" min="0" step="1" value="${val == null? "": val}" placeholder="${ph || ""}"></div>`;
 const chk = (id, label, on) => `<label class="chk-row"><input type="checkbox" id="${id}" ${on? "checked": ""}> ${label}</label>`;
 const others = (s.other_allowances || []).map((o, i) =>
@@ -1690,6 +1769,7 @@ if (lab && Number.isFinite(amo)) othersArr.push({ label: lab, amount: Math.round
 });
 const si = $("set-si").checked;
 const ei = $("set-ei").checked;
+const wageInput = v0("set-wage"); // 空欄・0なら保存時にデフォルト時給になる
 const fields = {
 gender: $("set-gender").value || null,
 birth_date: $("set-birth").value || null,
@@ -1704,7 +1784,7 @@ profile_note: $("set-note").value.trim() || null,
 can_cook: $("set-cook").checked,
 active: $("set-active").checked,
 pay_type: $("set-paytype").value,
-hourly_wage: v0("set-wage") || 1085,
+hourly_wage: wageInput || 1085,
 night_included: $("set-nightinc").checked,
 quota_wage: v("set-qwage"),
 quota_threshold: v("set-qthr"),
@@ -1725,11 +1805,13 @@ advance_payment: v0("set-adv")
 };
 const err = await DB.updateStaff(s.id, fields);
 if (err) { toast("保存できませんでした。もう一度試してね"); return; }
+if (!myNumberFailed) { // 読み取り失敗時はマイナンバーを触らない（null 上書きで消去しない）
 const mn = $("set-mynumber").value.replace(/[^0-9]/g, "");
 const mnErr = await DB.upsertStaffPrivate(s.id, mn || null);
 if (mnErr) { toast("設定は保存しましたが、マイナンバーの保存に失敗しました"); return; }
-if (window.__pendingImportId) { const e = await DB.markImportUsed(window.__pendingImportId); if (!e) window.__pendingImportId = null; }
-toast(`${s.name}さんの設定を保存しました`);
+}
+if (pendingImport && pendingImport.staffId === s.id) { const e = await DB.markImportUsed(pendingImport.id); if (!e) pendingImport = null; }
+toast(wageInput? `${s.name}さんの設定を保存しました`: `${s.name}さんの設定を保存しました（時給が未入力のため1,085円で保存しました）`);
 $("staff-settings-form").innerHTML = "";
 STAFF = (await DB.listStaff()).filter((x) => x.role!== "kiosk" && !isOwnerRow(x));
 await renderAll();
@@ -1749,12 +1831,21 @@ if (f.address) $("set-address").value = f.address;
 if (f.profile_note) $("set-note").value = f.profile_note;
 if (f.job_type) $("set-jobtype").value = f.job_type;
 box.innerHTML = `<div class="banner" style="margin-bottom:12px">フォームに反映しました。内容を確認して「保存する」を押してください。</div>`;
-window.__pendingImportId = hit.id;
+pendingImport = { id: hit.id, staffId: s.id };
 });
 });
-DB.getStaffPrivate(s.id).then((pv) => {
+DB.getStaffPrivate(s.id).then(({ data: pv, error: pvErr }) => {
 const el = $("set-mynumber");
-if (el) { el.value = pv && pv.my_number? pv.my_number: ""; el.placeholder = "12桁の番号"; }
+if (!el) return;
+if (pvErr) {
+myNumberFailed = true;
+el.value = "";
+el.placeholder = "マイナンバーを読み取れませんでした";
+toast("マイナンバーを読み取れませんでした");
+return;
+}
+el.value = pv && pv.my_number? pv.my_number: "";
+el.placeholder = "12桁の番号";
 });
 $("staff-settings-form").scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -1861,13 +1952,15 @@ $("man-autoded").addEventListener("click", () => {
 const pay = collect("man-pay-rows");
 const gross = Object.values(pay).reduce((a, b) => a + b, 0);
 if (gross <= 0) { toast("先に支給項目を入れてね"); return; }
+const hasDedInput = [...$("man-ded-rows").querySelectorAll(".man-amount")].some((el) => el.value!== "" && Number(el.value)!== 0);
+if (hasDedInput && !confirm("入力済みの控除が消えます。自動計算しますか？")) return;
 const si = $("man-si").checked;
 const ei = $("man-ei").checked;
 const dep = Math.max(0, Math.round(Number($("man-dep").value) || 0));
-const emp = ei? Math.round(gross * PR.employmentInsuranceRate): 0;
-const health = si? Math.round(gross * PR.healthInsuranceRate): 0;
-const pension = si? Math.round(gross * PR.pensionRate): 0;
-const child = si? Math.round(gross * PR.childSupportRate): 0;
+const emp = ei? insRound(gross * PR.employmentInsuranceRate): 0;
+const health = si? insRound(gross * PR.healthInsuranceRate): 0;
+const pension = si? insRound(gross * PR.pensionRate): 0;
+const child = si? insRound(gross * PR.childSupportRate): 0;
 const tax = estimateIncomeTax(gross - (pay["交通費"] || 0), health + pension + child + emp, dep);
 const rows = [];
 if (si) { rows.push(["健康保険料", health], ["厚生年金", pension], ["子ども・子育て支援金", child]); }
@@ -1893,6 +1986,16 @@ if (!monthVal) { toast("対象月を選んでね"); return; }
 const pay = collect("man-pay-rows"), ded = collect("man-ded-rows");
 const gross = Object.values(pay).reduce((a, b) => a + b, 0);
 const dedTotal = Object.values(ded).reduce((a, b) => a + b, 0);
+const daysVal = $("man-days").value === ""? null: Math.round(Number($("man-days").value));
+if (daysVal != null && (!Number.isFinite(daysVal) || daysVal < 0)) { toast("労働日数がマイナスになっています"); return; }
+if (gross === 0 && !confirm("支給合計が0円です。このまま保存しますか？")) return;
+if (!manEditId) {
+// 新規追加のときだけ、同じ月・同じ氏名（空白除去で比較）の実績が既にあれば確認する（ブロックはしない）
+const [dy, dm] = monthVal.split("-").map(Number);
+const existing = await DB.listPayrollHistory(dy, dm - 1);
+const normNm = (n) => (n || "").replace(/\s/g, "");
+if (existing.some((r) => normNm(r.name) === normNm(name)) && !confirm("同じ月の明細がすでにあります。追加しますか？")) return;
+}
 const mins = (hId, mId) => {
 const h = Number($(hId).value), m = Number($(mId).value);
 if ($(hId).value === "" && $(mId).value === "") return null;
@@ -1902,7 +2005,7 @@ const rec = {
 month: `${monthVal}-01`,
 name,
 shop: $("man-shop").value,
-days: $("man-days").value === ""? null: Math.round(Number($("man-days").value)),
+days: daysVal,
 work_min: mins("man-wh", "man-wm"),
 ot_min: mins("man-oh", "man-om"),
 pay, gross, ded, ded_total: dedTotal, net: gross - dedTotal,
