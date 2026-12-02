@@ -51,7 +51,7 @@
     const last = new Date(year, month, 0);
     if (sb) {
       const [staffRes, shiftRes] = await Promise.all([
-        sb.from("staff_directory").select("id, name, sort_order").eq("active", true).order("sort_order"),
+        sb.from("staff_directory").select("id, name, sort_order").eq("active", true).neq("role", "kiosk").order("sort_order"),
         sb.from("shifts").select("staff_id, date, band, start_time, end_time")
           .gte("date", fmtDate(first)).lte("date", fmtDate(last))
       ]);
