@@ -36,7 +36,7 @@ const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, "0");
 const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const fmtYen = (n) => "¥" + Math.round(n).toLocaleString("ja-JP");
-const fmtHM = (min) => `${Math.floor(min / 60)}時間${pad(Math.round(min % 60))}分`;
+const fmtHM = (min) => { const t = Math.round(min); return `${Math.floor(t / 60)}時間${pad(t % 60)}分`; };
 const esc = (s) => String(s?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 function toast(msg) {
 const t = $("toast"); t.textContent = msg; t.classList.add("show");
@@ -264,11 +264,12 @@ if (DEMO) {
 demoDB.monthly_sales = demoDB.monthly_sales || [];
 const r = demoDB.monthly_sales.find((x) => x.month === monthStr);
 if (r) r.sales = sales; else demoDB.monthly_sales.push({ month: monthStr, sales });
-saveDemo(); return;
+saveDemo(); return null;
 }
-await sb.from("monthly_sales").upsert(
+const { error } = await sb.from("monthly_sales").upsert(
 { month: monthStr, sales, updated_at: new Date().toISOString() },
 { onConflict: "month" });
+return error;
 },
 async updateStaffFields(staffId, fields) {
 // 手入力の調整項目の保存先は、スタッフ用アプリと同じ staff テーブル。
@@ -278,9 +279,10 @@ async updateStaffFields(staffId, fields) {
 if (DEMO) {
 const s = demoDB.staff.find((x) => x.id === staffId);
 if (s) Object.assign(s, fields);
-saveDemo(); return;
+saveDemo(); return null;
 }
-await sb.from("staff").update(fields).eq("id", staffId);
+const { error } = await sb.from("staff").update(fields).eq("id", staffId);
+return error;
 }
 };
 
@@ -347,6 +349,9 @@ return Math.floor((T * b[1] - b[2]) * 1.021 / 12);
 }
 async function computePayroll(staff, y, m) {
 const records = await DB.myAttendanceMonth(staff.id, y, m);
+// 退勤打刻がない日は給与計算に入らないため、警告表示用に日付を集める（時給制のみ）。
+const openRecords = staff.pay_type === "salary"? []:
+records.filter((r) => r.clock_in &&!r.clock_out).map((r) => r.date);
 let workMin = 0, nightMin = 0, otMin = 0, days = 0;
 records.forEach((rec) => {
 const segs = segmentsOf(rec);
@@ -451,7 +456,7 @@ const deductions = [
 ];
 const dedTotal = deductions.reduce((a, d) => a + d.amount, 0);
 return {
-days, workMin, otMin, earnings, gross, deductions, dedTotal,
+days, workMin, otMin, earnings, gross, deductions, dedTotal, openRecords,
 wage, nightIncluded, quotaState, monthSales,
 crossDays, crossRate, crossPay, payType: isSalary? "salary": "hourly",
 net: gross - dedTotal,
@@ -640,7 +645,7 @@ payrolls.push({ staff: s, p: await computePayroll(s, view.y, view.m)});
 $("pay-list").innerHTML = payrolls.map(({ staff: s, p}, i) =>
 `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
 <span><span class="pname">${esc(s.name)}</span><br>
-<span class="adm-pay-sub">${p.days}日／${fmtHM(p.workMin)}／支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}</span></span>
+<span class="adm-pay-sub">${p.days}日／${fmtHM(p.workMin)}／支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}${p.openRecords && p.openRecords.length? `／⚠退勤なし${p.openRecords.length}日`: ""}</span></span>
 <span class="pnet">${fmtYen(p.net)}</span>
 </button>`).join("");
 $("pay-list").querySelectorAll("[data-pay-idx]").forEach((b) =>
@@ -666,6 +671,7 @@ else { detailId = null; $("pay-detail").innerHTML = "";}
 // ---------- 個人明細 ----------
 function remarksFor(s, p) {
 const lines = [`所属店舗：${esc(s.shop_name || "辛麺屋 物語 中町本店")}`];
+if (p.openRecords && p.openRecords.length) lines.push(`⚠ 退勤打刻がない日があります（${p.openRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日の給与は計算に入っていません。`);
 if (p.crossPay > 0) lines.push(`辛麺屋出勤手当 ${fmtYen(p.crossRate)} × ${p.crossDays}日分を、所定時間外賃金として加算しています。`);
 if (p.payType === "salary") lines.push(`社員（月給制）のため、固定給（基本給＋各種手当）で計算しています。`);
 if (p.quotaState === "achieved") lines.push(`今月はノルマ達成のため、時給${fmtYen(p.wage)}（深夜手当込み）で計算しています。`);
@@ -779,7 +785,8 @@ resident_tax: num("adj-resident"),
 advance_payment: num("adj-advance"),
 other_allowances: collectOthers().filter((o) => o.label !== "" || o.amount > 0)
 };
-await DB.updateStaffFields(s.id, fields);
+const adjErr = await DB.updateStaffFields(s.id, fields);
+if (adjErr) { toast("保存できませんでした。もう一度試してね"); return; }
 Object.assign(s, fields);
 toast(`${s.name}さんの調整項目を保存しました`);
 await renderPayrolls(); // 金額が変わるため一覧・明細を再計算する
@@ -932,7 +939,8 @@ $("btn-sales-save").addEventListener("click", async () => {
 const raw = $("sales-input").value;
 const v = Number(raw);
 if (raw === "" ||!Number.isFinite(v) || v < 0) { toast("売上（円）を数字で入れてね"); return;}
-await DB.setMonthlySales(view.y, view.m, Math.round(v));
+const sErr = await DB.setMonthlySales(view.y, view.m, Math.round(v));
+if (sErr) { toast("売上を保存できませんでした。もう一度試してね"); return; }
 toast(`${view.y}年${view.m + 1}月の売上を登録しました`);
 await renderQuota();
 await renderPayrolls(); // ノルマ判定が変わるため給与一覧も更新する
@@ -1337,10 +1345,10 @@ return out;
 }
 function renderMonths() {
 const now = new Date();
-const endY = now.getFullYear(), endM = now.getMonth() + 1; // 来月まで
+const endIdx = now.getFullYear() * 12 + now.getMonth() + 1; // 来月まで（年またぎ対応）
 const calc = [];
 let y = 2026, m = 10; // 2026年11月から
-while (y < endY || (y === endY && m <= endM)) {
+while (y * 12 + m <= endIdx) {
 calc.push([y, m]);
 m++; if (m > 11) { m = 0; y++; }
 }
@@ -1472,10 +1480,10 @@ w.document.close();
 }
 function renderSlipMonths() {
 const now = new Date();
-const endY = now.getFullYear(), endM = now.getMonth() + 1;
+const endIdx = now.getFullYear() * 12 + now.getMonth() + 1;
 const calc = [];
 let y = 2026, m = 10;
-while (y < endY || (y === endY && m <= endM)) {
+while (y * 12 + m <= endIdx) {
 calc.push([y, m]);
 m++; if (m > 11) { m = 0; y++; }
 }
@@ -1720,7 +1728,7 @@ if (err) { toast("保存できませんでした。もう一度試してね"); r
 const mn = $("set-mynumber").value.replace(/[^0-9]/g, "");
 const mnErr = await DB.upsertStaffPrivate(s.id, mn || null);
 if (mnErr) { toast("設定は保存しましたが、マイナンバーの保存に失敗しました"); return; }
-if (window.__pendingImportId) { await DB.markImportUsed(window.__pendingImportId); window.__pendingImportId = null; }
+if (window.__pendingImportId) { const e = await DB.markImportUsed(window.__pendingImportId); if (!e) window.__pendingImportId = null; }
 toast(`${s.name}さんの設定を保存しました`);
 $("staff-settings-form").innerHTML = "";
 STAFF = (await DB.listStaff()).filter((x) => x.role!== "kiosk" && !isOwnerRow(x));
@@ -1828,6 +1836,17 @@ $(boxId).appendChild(div.firstElementChild);
 bindDel();
 };
 let manStaff = null;
+// 編集で開いた場合は、氏名欄を触らなくてもスタッフ設定を初期値として読み込む
+// （自動計算が扶養人数0・設定なしで動いて既存の控除を壊さないように）。
+if (row) {
+const nm0 = (row.name || "").replace(/\s/g, "");
+manStaff = (allStaff || []).find((x) => x.name.replace(/\s/g, "") === nm0) || null;
+if (manStaff) {
+$("man-si").checked = !!(manStaff.social_insurance != null? manStaff.social_insurance: manStaff.social_insurance_enrolled);
+$("man-ei").checked = !!manStaff.employment_insurance_enrolled;
+$("man-dep").value = manStaff.dependents || 0;
+}
+}
 $("man-name").addEventListener("change", () => {
 const nm = $("man-name").value.replace(/\s/g, "");
 manStaff = (allStaff || []).find((x) => x.name.replace(/\s/g, "") === nm) || null;
