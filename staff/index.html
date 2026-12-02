@@ -50,6 +50,7 @@
 
 <!-- ============ アプリ本体 ============ -->
 <div id="app-shell" style="display:none">
+  <div id="demo-banner" style="display:none;background:#C8102E;color:#fff;text-align:center;font-weight:700;padding:8px 10px;font-size:.85rem">デモモードで表示しています（実際のデータではありません）</div>
   <header class="app-header">
     <div class="shop-name">辛麺屋 物語 -monogatari- 中町本店</div>
     <div class="hello" id="hello-name">こんにちは</div>
@@ -145,6 +146,15 @@
       <div class="field">
         <label for="corr-stamp">間違えた打刻</label>
         <select id="corr-stamp"></select>
+      </div>
+      <div class="field" id="corr-field-wrap" style="display:none">
+        <label for="corr-field">直したい打刻の種類</label>
+        <select id="corr-field">
+          <option value="clock_in">出勤</option>
+          <option value="clock_out">退勤</option>
+          <option value="break_start">休憩開始</option>
+          <option value="break_end">休憩終了</option>
+        </select>
       </div>
       <div class="field">
         <label for="corr-date">正しい日付</label>

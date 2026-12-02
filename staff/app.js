@@ -30,6 +30,9 @@ const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getD
 const bizDay = (d = new Date()) => { const x = new Date(d); if (x.getHours() < 5) x.setDate(x.getDate() - 1); return x; };
 const bizDate = (d = new Date()) => fmtDate(bizDay(d));
 const fmtYen = (n) => "¥" + Math.round(n).toLocaleString("ja-JP");
+// 保険料の端数処理：50銭以下は切り捨て、50銭超は切り上げ（被保険者負担分の慣行）。
+// 所得税には使わない（所得税は従来どおり estimateIncomeTax 内の処理）。
+const insRound = (x) => { const f = Math.floor(x); return (x - f) > 0.5 ? f + 1 : f; };
 const fmtHM = (min) => { const t = Math.round(min); return `${Math.floor(t / 60)}時間${pad(t % 60)}分`; };
 const esc = (s) => String(s?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 function toast(msg) {
@@ -43,35 +46,36 @@ const uid = () => { if (crypto.randomUUID) return crypto.randomUUID(); const b =
 // ============================================================
 const ROSTER = [
 // name, short(苗字), role, canCook, wage, その他手当まわりのサンプル値
+// ※金額はすべてデモ用のダミー値（実在の給与条件ではない）。
 ["神坂春貴", "神坂", "admin", true, 0],
-["柳村奎弥", "柳村", "subadmin", true, 1250],
-["沼口健太郎", "沼口", "staff", true, 1085],
-["山口直也", "山口", "staff", true, 1085],
-["黒木一真", "黒木", "staff", true, 1150],
-["妹尾里佳", "妹尾", "staff", false, 1085],
-["神坂凛", "神坂", "staff", false, 1085],
-["島本蒼", "島本", "staff", false, 1085],
-["阿久井真奈美", "阿久井", "staff", false, 1500],
-["吉村汐織", "吉村", "staff", false, 1085],
-["矢野恵", "矢野", "staff", false, 1085],
-["福島妙子", "福島", "staff", false, 1085],
+["柳村奎弥", "柳村", "subadmin", true, 1200],
+["沼口健太郎", "沼口", "staff", true, 1100],
+["山口直也", "山口", "staff", true, 1100],
+["黒木一真", "黒木", "staff", true, 1200],
+["妹尾里佳", "妹尾", "staff", false, 1100],
+["神坂凛", "神坂", "staff", false, 1100],
+["島本蒼", "島本", "staff", false, 1100],
+["阿久井真奈美", "阿久井", "staff", false, 1200],
+["吉村汐織", "吉村", "staff", false, 1100],
+["矢野恵", "矢野", "staff", false, 1100],
+["福島妙子", "福島", "staff", false, 1100],
 ["打刻用iPad", "iPad", "kiosk", false, 0]
 ];
-// 社員（月給制）の固定給。柳村奎弥（マネージャー）・島本蒼（BAR OK ROCK店長）。
-// 金額は確定値。基本給は最低賃金対応のため2026年11月分から185,000円
-// （2026年10月実績明細では177,320円）。深夜手当（固定額）も11月分から
-// 27,000円に改定（2026年10月実績明細では25,790円）。
+// 社員（月給制）の固定給サンプル。柳村奎弥（マネージャー）・島本蒼（BAR OK ROCK店長）。
+// ※金額はすべてデモ用のダミー値（実在の給与条件ではない）。
+// SALARY は seedDemo（デモデータ生成）でのみ使われ、本番の給与計算は
+// DB の staff 行の値を使うため、ここを変えても本番計算には影響しない。
 // drink はドリンクバックのサンプル値。
 const SALARY = {
-"柳村奎弥": { base: 185000, position: 10000, night: 27000, deemed: 10000, transport: 0, drink: 10800, si: false},
-"島本蒼": { base: 185000, position: 10000, night: 27000, deemed: 10000, transport: 5000, drink: 5400, si: true}
+"柳村奎弥": { base: 200000, position: 10000, night: 25000, deemed: 10000, transport: 0, drink: 5000, si: false},
+"島本蒼": { base: 200000, position: 10000, night: 25000, deemed: 10000, transport: 5000, drink: 3000, si: true}
 };
 function seedDemo() {
 const staff = ROSTER.map((r, i) => ({
 id: "demo-" + (i + 1), name: r[0], short: r[1], role: r[2], can_cook: r[3],
 hourly_wage: r[4] || PR.defaultHourlyWage,
-night_included: r[0] === "阿久井真奈美", // 阿久井は時給1500円（深夜手当込み）
-quota_wage: (r[0] === "山口直也" || r[0] === "沼口健太郎")? 1500: null, // ノルマ達成時の時給
+night_included: r[0] === "阿久井真奈美", // 阿久井は時給に深夜手当込み（デモ値）
+quota_wage: (r[0] === "山口直也" || r[0] === "沼口健太郎")? 1400: null, // ノルマ達成時の時給（デモ値）
 quota_threshold: (r[0] === "山口直也" || r[0] === "沼口健太郎")? 3000000: null,
 cross_allowance: (r[0] === "柳村奎弥" || r[0] === "島本蒼")? 3000: null, // 辛麺屋出勤手当（1日あたり、所定時間外賃金として支給）
 pay_type: SALARY[r[0]]? "salary": "hourly", // 給与形態（社員は月給制）
@@ -174,7 +178,24 @@ const DB = {
 async listStaff() {
 if (DEMO) return demoDB.staff.filter((s) => s.active);
 const { data} = await sb.from("staff").select("*").eq("active", true).order("sort_order");
-return data || [];
+const rows = data || [];
+// staff テーブルは RLS で「自分の行＋管理者は全行」に制限されるため、
+// 表示用の基本情報（名前・役割・店舗など）は staff_directory ビューから
+// 全員分を取得し、staff 行（時給などの機微列を含む）と id でマージする。
+// staff 行の列を優先し、無い列だけビューで補う。
+// ビューが無い環境（SQL未適用）ではエラーになるので、その場合は
+// 従来どおり staff のみで動作する（フォールバック）。
+try {
+const { data: dir, error: dirErr } = await sb.from("staff_directory")
+.select("*").eq("active", true).order("sort_order");
+if (!dirErr && dir && dir.length) {
+const byId = new Map(rows.map((r) => [r.id, r]));
+const merged = dir.map((d) => ({ ...d, ...(byId.get(d.id) || {}) }));
+rows.forEach((r) => { if (!dir.some((d) => d.id === r.id)) merged.push(r); });
+return merged;
+}
+} catch (e) { /* ビュー未適用時は staff のみで続行 */ }
+return rows;
 },
 async staffByAuthUser(userId) {
 const { data} = await sb.from("staff").select("*").eq("auth_user_id", userId).single();
@@ -183,6 +204,17 @@ return data;
 async todayAttendance(dateStr) {
 if (DEMO) return demoDB.attendance.filter((a) => a.date === dateStr);
 const { data} = await sb.from("attendance").select("*").eq("date", dateStr);
+return data || [];
+},
+async openAttendance() {
+// 未退勤（出勤あり・退勤なし）のレコードを直近31日分返す。
+// 前日以前の退勤押し忘れを、キオスクと管理者ホームのボードで
+// 扱えるようにするために使う。
+const from = fmtDate(new Date(Date.now() - 31 * 86400000));
+if (DEMO) return demoDB.attendance.filter((a) => a.clock_in &&!a.clock_out && a.date >= from);
+const { data, error } = await sb.from("attendance").select("*")
+.gte("date", from).not("clock_in", "is", null).is("clock_out", null);
+if (error) return [];
 return data || [];
 },
 async myAttendanceMonth(staffId, y, m) {
@@ -227,6 +259,16 @@ if (DEMO) { rows.forEach((r) => demoDB.shift_requests.push(r)); saveDemo(); retu
 const { error } = await sb.from("shift_requests").insert(rows);
 return error;
 },
+async deleteMyRequestsForDate(staffId, dateStr) {
+// 提出済みの希望の取り消し：自分のその日分をすべて削除する
+// （RLS requests_delete_own で自分の分のみ削除可）。
+if (DEMO) {
+demoDB.shift_requests = demoDB.shift_requests.filter((r) =>!(r.staff_id === staffId && r.date === dateStr));
+saveDemo(); return null;
+}
+const { error } = await sb.from("shift_requests").delete().eq("staff_id", staffId).eq("date", dateStr);
+return error;
+},
 async listNotifications(staffId) {
 if (DEMO) return demoDB.notifications.filter((n) => n.staff_id === staffId)
 .sort((a, b) => (a.created_at < b.created_at? 1: -1));
@@ -247,6 +289,7 @@ async answerWorkRequest(id, answer) { // answer: 'accepted' | 'declined'
 if (DEMO) {
 const w = demoDB.work_requests.find((x) => x.id === id);
 if (w) {
+if (w.status !== "pending") return { code: "already_answered" };
 w.status = answer;
 if (answer === "accepted") {
 demoDB.shifts.push({ id: uid(), staff_id: w.staff_id, date: w.date, band: w.band, start_time: null, end_time: null});
@@ -257,8 +300,13 @@ saveDemo(); return null;
 // 本番：status を更新すると、サーバー側（DB Webhook → Edge Function）が
 // 承諾時に確定シフトを作成し、管理者へ通知します。
 // 保険として Edge Function を直接 invoke もします（関数側で多重通知を防止）。
-const { error } = await sb.from("work_requests").update({ status: answer, answered_at: new Date().toISOString()}).eq("id", id);
+// 競合対策：pending のものだけ更新し、更新できた行があるかを確認する。
+// 0行なら他の画面・端末で回答済みなので、その旨を呼び出し側へ返す。
+const { data, error } = await sb.from("work_requests")
+.update({ status: answer, answered_at: new Date().toISOString()})
+.eq("id", id).eq("status", "pending").select("id");
 if (error) return error;
+if (!data || !data.length) return { code: "already_answered" };
 try {
 await sb.functions.invoke("work-request-answered", { body: { work_request_id: id } });
 } catch (e) { /* Webhook 側で通知されるため失敗しても無視 */ }
@@ -309,7 +357,8 @@ return data || [];
 async decideCorrectionRequest(id, decision) { // decision: 'approved' | 'rejected'
 if (DEMO) {
 const cr = (demoDB.correction_requests || []).find((c) => c.id === id);
-if (!cr) return;
+if (!cr) return { code: "not_found" };
+if (cr.status !== "pending") return { code: "already_decided" };
 cr.status = decision; cr.decided_by = ME.id; cr.decided_at = new Date().toISOString();
 if (decision === "approved") applyCorrectionToAttendance(cr);
 demoDB.notifications.push({ id: uid(), staff_id: cr.staff_id,
@@ -317,12 +366,18 @@ type: decision === "approved" ? "correction_approved" : "correction_rejected",
 title: decision === "approved" ? "打刻の訂正が承認されました" : "打刻の訂正依頼が却下されました",
 body: decision === "approved" ? "訂正が反映されました。確認ありがとうございます。" : "心当たりがあれば神坂さんか柳村さんに直接聞いてね。",
 created_at: new Date().toISOString(), read: false, work_request_id: null });
-saveDemo(); return;
+saveDemo(); return null;
 }
 // 本番：status 更新 → Webhook/直接 invoke で Edge Function が打刻へ反映し、スタッフへ通知
-await sb.from("correction_requests").update(
-{ status: decision, decided_by: ME.id, decided_at: new Date().toISOString() }).eq("id", id);
+// 競合対策：pending のものだけ更新し、更新行を確認する。エラーまたは
+// 0行（他の管理者が処理済み）なら失敗として呼び出し側へ返す。
+const { data, error } = await sb.from("correction_requests").update(
+{ status: decision, decided_by: ME.id, decided_at: new Date().toISOString() })
+.eq("id", id).eq("status", "pending").select("id");
+if (error) return error;
+if (!data || !data.length) return { code: "already_decided" };
 try { await sb.functions.invoke("correction-request-decided", { body: { correction_request_id: id } }); } catch (e) {}
+return null;
 },
 // ---------- 管理者用 ----------
 async listAllRequests(y, m) {
@@ -411,6 +466,8 @@ await requireUnlock();
 $("view-login").classList.remove("active");
 $("view-login").style.display = "none";
 $("app-shell").style.display = "block";
+// デモモードでは、ログイン後も画面上部に帯を常時表示する
+if (DEMO) $("demo-banner").style.display = "block";
 const now = new Date();
 const greet = now.getHours() < 11? "おはようございます": now.getHours() < 17? "こんにちは": "こんばんは";
 $("hello-name").textContent = `${greet}、${ME.name}さん`;
@@ -424,7 +481,8 @@ $("clock-guide").style.display = "none";
 $("personal-clock-extra").style.display = "none";
 $("today-shift-card").style.display = "none";
 }
-$("hello-date").textContent = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日（${DOW[now.getDay()]}）`;
+const bnow = bizDay(now);
+$("hello-date").textContent = `${bnow.getFullYear()}年${bnow.getMonth() + 1}月${bnow.getDate()}日（${DOW[bnow.getDay()]}）`;
 // 管理者（神坂さん）だけ下部ナビに「管理者」ボタンを出す
 $("nav-admin").style.display = ME.role === "admin"? "": "none";
 // 管理者はログイン直後・セッション復元時とも「打刻」タブの管理者ホーム
@@ -834,16 +892,23 @@ if (rec.clock_in) lines.push(`出勤 ${t(rec.clock_in)}`);
 if (rec.clock_out) lines.push(`退勤 ${t(rec.clock_out)}`);
 return lines;
 }
+let staleOpenIds = new Set(); // 前日以前の未退勤レコードの id（日付ラベル表示用）
+const staleLabel = (r) => staleOpenIds.has(r.id)? `（${r.date.slice(5).replace("-", "/")}〜）`: "";
 async function renderClock() {
 const today = bizDate();
 const records = await DB.todayAttendance(today);
+// 前日以前の退勤押し忘れ（未退勤レコード）も、出勤中として
+// ボードで扱えるよう取り込む（31日以内は DB.openAttendance 側で絞る）。
+const stale = (await DB.openAttendance()).filter((a) => a.date < today);
+staleOpenIds = new Set(stale.map((a) => a.id));
+stale.forEach((s) => { if (!records.some((r) => r.id === s.id)) records.push(s); });
 // 管理者（admin）は「打刻」タブが管理者ホームになる（通常スタッフ向けの
 // カード群は出さず、時計・出勤中パネル・打刻ボードを出す）。
 if (IS_ADMIN()) { await renderAdminHome(records); return;}
 // 出勤中のみんな（共通表示）。社員も出勤タップした人は出勤中として出す。
 const working = records.filter((r) => currentStatus(r) === "working" || currentStatus(r) === "break");
 $("now-working").innerHTML = working
-.map((r) => `<span class="working-chip${currentStatus(r) === "break"? " break": ""}">${esc(staffName(r.staff_id))}${currentStatus(r) === "break"? "（休憩中）": ""}</span>`)
+.map((r) => `<span class="working-chip${currentStatus(r) === "break"? " break": ""}">${esc(staffName(r.staff_id))}${staleLabel(r)}${currentStatus(r) === "break"? "（休憩中）": ""}</span>`)
 .join("");
 $("now-working-empty").style.display = working.length? "none": "block";
 
@@ -896,7 +961,7 @@ body.textContent = "今日のシフトを読み込めませんでした";
 async function renderQuotaCard() {
 const card = $("quota-card");
 if (!ME ||!ME.quota_wage) { card.style.display = "none"; return;}
-const now = new Date();
+const now = bizDay(); // 対象月は営業日の月（深夜0〜5時は前日の月）
 const threshold = ME.quota_threshold || 3000000;
 const sales = await DB.getMonthlySales(now.getFullYear(), now.getMonth());
 card.style.display = "block";
@@ -931,7 +996,7 @@ const rec = records.find((a) => a.staff_id === s.id);
 const st = currentStatus(rec);
 const btn = document.createElement("button");
 btn.className = "kiosk-name is-" + st + (s.id === kioskTargetId? " selected": "");
-btn.innerHTML = `<span class="k-name">${esc(s.name)}</span><span class="k-state">${stateLabel[st]}</span>`;
+btn.innerHTML = `<span class="k-name">${esc(s.name)}</span><span class="k-state">${stateLabel[st]}${rec && staleOpenIds.has(rec.id)? " " + rec.date.slice(5).replace("-", "/") + "〜": ""}</span>`;
 btn.addEventListener("click", () => { kioskTargetId = s.id; renderClock();});
 grid.appendChild(btn);
 });
@@ -939,12 +1004,15 @@ const target = STAFF.find((s) => s.id === kioskTargetId);
 const rec = records.find((a) => a.staff_id === kioskTargetId);
 const st = currentStatus(rec);
 const targetIsSalary =!!target && target.pay_type === "salary";
-$("kiosk-status").textContent =!target? "まず名前を選んでください":
+const kStatusBase =!target? "まず名前を選んでください":
 targetIsSalary && st === "working"? `${target.name}さん：出勤ずみです（退勤は不要です）`:
 { off: `${target.name}さん：まだ出勤していません`,
 working: `${target.name}さん：出勤中です`,
 break: `${target.name}さん：休憩中です`,
 done: `${target.name}さん：今日は退勤ずみです`}[st];
+$("kiosk-status").textContent = kStatusBase +
+((st === "working" || st === "break") && rec && staleOpenIds.has(rec.id)
+? `（${rec.date.slice(5).replace("-", "/")}出勤のまま未退勤です）`: "");
 $("k-btn-in").disabled =!(target && st === "off");
 $("k-btn-break-start").disabled =!(target &&!targetIsSalary && st === "working");
 $("k-btn-break-end").disabled =!(target &&!targetIsSalary && st === "break");
@@ -953,6 +1021,10 @@ const lines = todayLines(rec);
 $("kiosk-today").innerHTML = lines.length? lines.map(esc).join("<br>"): "";
 }
 async function getOrCreateFor(staffId) {
+// 未退勤のレコード（前日以前の押し忘れ含む）があれば、それを優先して返す。
+// 退勤・休憩の操作が過去日のレコードにも効くようにするため。
+const open = (await DB.openAttendance()).find((a) => a.staff_id === staffId);
+if (open) return open;
 const today = bizDate();
 const records = await DB.todayAttendance(today);
 let rec = records.find((a) => a.staff_id === staffId);
@@ -962,11 +1034,23 @@ if (DEMO) rec.id = uid();
 }
 return rec;
 }
+let clockActBusy = false; // 打刻処理中の再入防止（キオスク・管理者ボード共通）
 async function kioskAct(kind) {
+if (clockActBusy) return; // 処理中の連打は無視する
 if (!kioskTargetId) { toast("まず名前を選んでね"); return;}
 const name = staffName(kioskTargetId);
 if (kind === "out" &&!confirm(`${name}さん、退勤しますか？`)) return;
+clockActBusy = true;
+try {
 const rec = await getOrCreateFor(kioskTargetId);
+if (kind === "in" && rec.clock_in) {
+toast(`${name}さんは ${rec.date.slice(5).replace("-", "/")} の退勤がまだ押されていません。先に退勤を押してください`);
+return;
+}
+if (kind === "break_start" && (rec.breaks || []).some((b) =>!b.end)) {
+toast("すでに休憩中です");
+return;
+}
 const nowIso = new Date().toISOString();
 if (kind === "in") rec.clock_in = nowIso;
 if (kind === "break_start") { rec.breaks = rec.breaks || []; rec.breaks.push({ start: nowIso, end: null});}
@@ -980,6 +1064,9 @@ if (saveErr) { toast("保存できませんでした。もう一度押してね"
 toast({ in: `${name}さん、出勤しました`, break_start: `${name}さん、休憩に入りました`,
 break_end: `${name}さん、休憩おわり`, out: `${name}さん、退勤しました。おつかれさまでした！`}[kind]);
 renderClock();
+} finally {
+clockActBusy = false;
+}
 }
 $("k-btn-in").addEventListener("click", () => kioskAct("in"));
 $("k-btn-break-start").addEventListener("click", () => kioskAct("break_start"));
@@ -1017,7 +1104,7 @@ const now = new Date();
 const c = $("ah-clock");
 if (c) c.textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 const d = $("ah-date");
-if (d) d.textContent = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日（${DOW[now.getDay()]}）`;
+if (d) { const bd = bizDay(now); d.textContent = `${bd.getFullYear()}年${bd.getMonth() + 1}月${bd.getDate()}日（${DOW[bd.getDay()]}）`; }
 const g = $("ah-greeting");
 if (g) g.innerHTML = adminGreetingText(now.getHours()).map(esc).join("<br>");
 }
@@ -1046,7 +1133,7 @@ $("ah-summary").innerHTML =
 `勤務中 <b>${working.length}名</b> / 本日のシフト ${todayShifts.length}件`;
 $("ah-working-count").textContent = `${working.length}名`;
 $("ah-working").innerHTML = working
-.map((r) => `<span class="working-chip${currentStatus(r) === "break"? " break": ""}">${esc(staffName(r.staff_id))}${currentStatus(r) === "break"? "（休憩中）": ""}</span>`)
+.map((r) => `<span class="working-chip${currentStatus(r) === "break"? " break": ""}">${esc(staffName(r.staff_id))}${staleLabel(r)}${currentStatus(r) === "break"? "（休憩中）": ""}</span>`)
 .join("");
 $("ah-working-empty").style.display = working.length? "none": "block";
 // 本日シフトあり・まだ未出勤：確定シフトと打刻から作る。
@@ -1089,7 +1176,7 @@ const rec = records.find((a) => a.staff_id === s.id);
 const st = currentStatus(rec);
 const btn = document.createElement("button");
 btn.className = "kiosk-name is-" + st + (s.id === adminTargetId? " selected": "");
-btn.innerHTML = `<span class="k-name">${esc(s.name)}</span><span class="k-state">${stateLabel[st]}</span>`;
+btn.innerHTML = `<span class="k-name">${esc(s.name)}</span><span class="k-state">${stateLabel[st]}${rec && staleOpenIds.has(rec.id)? " " + rec.date.slice(5).replace("-", "/") + "〜": ""}</span>`;
 btn.addEventListener("click", () => { adminTargetId = s.id; renderClock();});
 grid.appendChild(btn);
 });
@@ -1097,12 +1184,15 @@ const target = STAFF.find((s) => s.id === adminTargetId);
 const rec = records.find((a) => a.staff_id === adminTargetId);
 const st = currentStatus(rec);
 const ahTargetIsSalary =!!target && target.pay_type === "salary";
-$("ah-status").textContent =!target? "まず名前を選んでください":
+const ahStatusBase =!target? "まず名前を選んでください":
 ahTargetIsSalary && st === "working"? `${target.name}さん：出勤ずみです（退勤は不要です）`:
 { off: `${target.name}さん：まだ出勤していません`,
 working: `${target.name}さん：出勤中です`,
 break: `${target.name}さん：休憩中です`,
 done: `${target.name}さん：今日は退勤ずみです`}[st];
+$("ah-status").textContent = ahStatusBase +
+((st === "working" || st === "break") && rec && staleOpenIds.has(rec.id)
+? `（${rec.date.slice(5).replace("-", "/")}出勤のまま未退勤です）`: "");
 $("ah-btn-in").disabled =!(target && st === "off");
 $("ah-btn-break-start").disabled =!(target &&!ahTargetIsSalary && st === "working");
 $("ah-btn-break-end").disabled =!(target &&!ahTargetIsSalary && st === "break");
@@ -1111,10 +1201,21 @@ const lines = todayLines(rec);
 $("ah-today").innerHTML = lines.length? lines.map(esc).join("<br>"): "";
 }
 async function adminBoardAct(kind) {
+if (clockActBusy) return; // 処理中の連打は無視する
 if (!adminTargetId) { toast("まず名前を選んでね"); return;}
 const name = staffName(adminTargetId);
 if (kind === "out" &&!confirm(`${name}さん、退勤しますか？`)) return;
+clockActBusy = true;
+try {
 const rec = await getOrCreateFor(adminTargetId);
+if (kind === "in" && rec.clock_in) {
+toast(`${name}さんは ${rec.date.slice(5).replace("-", "/")} の退勤がまだ押されていません。先に退勤を押してください`);
+return;
+}
+if (kind === "break_start" && (rec.breaks || []).some((b) =>!b.end)) {
+toast("すでに休憩中です");
+return;
+}
 const nowIso = new Date().toISOString();
 if (kind === "in") rec.clock_in = nowIso;
 if (kind === "break_start") { rec.breaks = rec.breaks || []; rec.breaks.push({ start: nowIso, end: null});}
@@ -1128,6 +1229,9 @@ if (saveErr) { toast("保存できませんでした。もう一度押してね"
 toast({ in: `${name}さん、出勤しました`, break_start: `${name}さん、休憩に入りました`,
 break_end: `${name}さん、休憩おわり`, out: `${name}さん、退勤しました。おつかれさまでした！`}[kind]);
 renderClock();
+} finally {
+clockActBusy = false;
+}
 }
 $("ah-btn-in").addEventListener("click", () => adminBoardAct("in"));
 $("ah-btn-break-start").addEventListener("click", () => adminBoardAct("break_start"));
@@ -1140,17 +1244,32 @@ $("ah-btn-out").addEventListener("click", () => adminBoardAct("out"));
 // ============================================================
 const FIELD_LABEL = { clock_in: "出勤", clock_out: "退勤", break_start: "休憩開始", break_end: "休憩終了" };
 function applyCorrectionToAttendance(cr) {
-// デモ用：サーバー側（Edge Function）と同じ反映ロジック
-const att = demoDB.attendance.find((a) => a.id === cr.attendance_id);
-if (!att) return;
-if (cr.field === "clock_in") { att.clock_in = cr.requested_at; att.date = new Date(new Date(cr.requested_at).getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10); }
-else if (cr.field === "clock_out") { att.clock_out = cr.requested_at; }
-else {
-const idx = cr.break_index ?? 0;
-if (att.breaks && att.breaks[idx]) {
-if (cr.field === "break_start") att.breaks[idx].start = cr.requested_at;
-else att.breaks[idx].end = cr.requested_at;
+// デモ用：サーバー側（Edge Function）と同じ反映ロジック。
+// 日付は営業日（5時前は前日）で決める。
+let att = cr.attendance_id? demoDB.attendance.find((a) => a.id === cr.attendance_id): null;
+if (!att) {
+// 記録なし（押し忘れ）の依頼：その営業日のレコードを探し、無ければ作る
+const bdate = bizDate(new Date(cr.requested_at));
+att = demoDB.attendance.find((a) => a.staff_id === cr.staff_id && a.date === bdate);
+if (!att) {
+if (cr.field === "break_end") return; // 対象の休憩が無い場合は反映できない
+att = { id: uid(), staff_id: cr.staff_id, date: bdate, clock_in: null, clock_out: null, breaks: [] };
+demoDB.attendance.push(att);
 }
+}
+if (cr.field === "clock_in") { att.clock_in = cr.requested_at; att.date = bizDate(new Date(cr.requested_at)); }
+else if (cr.field === "clock_out") { att.clock_out = cr.requested_at; }
+else if (cr.field === "break_start") {
+att.breaks = att.breaks || [];
+const idx = cr.break_index;
+if (idx != null && att.breaks[idx]) att.breaks[idx].start = cr.requested_at;
+else if (idx == null) att.breaks.push({ start: cr.requested_at, end: null });
+}
+else { // break_end
+att.breaks = att.breaks || [];
+const idx = cr.break_index;
+if (idx != null && att.breaks[idx]) att.breaks[idx].end = cr.requested_at;
+else { const b = att.breaks.find((x) =>!x.end); if (b) b.end = cr.requested_at; }
 }
 }
 function collectStamps(records) {
@@ -1168,13 +1287,14 @@ return out.sort((a, b) => (a.iso < b.iso ? 1 : -1));
 }
 let corrStamps = [];
 async function renderCorrections() {
-const from = fmtDate(new Date(Date.now() - 14 * 86400000));
+const from = fmtDate(new Date(Date.now() - 45 * 86400000));
 const records = await DB.myAttendanceSince(ME.id, from);
 corrStamps = collectStamps(records);
 const sel = $("corr-stamp");
-sel.innerHTML = corrStamps.length
-? corrStamps.map((s, i) => `<option value="${i}">${esc(s.label)}</option>`).join("")
-: `<option value="">（直近2週間に打刻がありません）</option>`;
+// 先頭に「記録がない（押し忘れ）」を常に入れる。打刻自体が無い
+// 押し忘れでも依頼できるようにするため。
+sel.innerHTML = `<option value="missing">記録がない（押し忘れ）</option>` +
+corrStamps.map((s, i) => `<option value="${i}">${esc(s.label)}</option>`).join("");
 prefillCorrectionInputs();
 const mine = await DB.myCorrectionRequests(ME.id);
 const stLabel = { pending: "【確認中】", approved: "【承認されました】", rejected: "【却下されました】" };
@@ -1186,6 +1306,13 @@ return `${stLabel[c.status] || ""} ${FIELD_LABEL[c.field]} → ${d.getMonth() + 
 : "まだ依頼はありません";
 }
 function prefillCorrectionInputs() {
+// 「記録がない（押し忘れ）」のときだけ種別セレクトを出す
+const missing = $("corr-stamp").value === "missing";
+$("corr-field-wrap").style.display = missing? "": "none";
+if (missing) {
+if (!$("corr-date").value) $("corr-date").value = bizDate();
+return;
+}
 const s = corrStamps[Number($("corr-stamp").value)];
 if (!s) return;
 const d = new Date(s.iso);
@@ -1194,17 +1321,46 @@ $("corr-time").value = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 $("corr-stamp").addEventListener("change", prefillCorrectionInputs);
 $("btn-submit-correction").addEventListener("click", async () => {
-const s = corrStamps[Number($("corr-stamp").value)];
-if (!s) { toast("間違えた打刻を選んでね"); return; }
+const selVal = $("corr-stamp").value;
 const date = $("corr-date").value, time = $("corr-time").value;
 if (!date || !time) { toast("正しい日付と時刻を入れてね"); return; }
-const corrErr = await DB.addCorrectionRequest({
+// 対象期間は直近45日まで
+const minDate = fmtDate(new Date(Date.now() - 45 * 86400000));
+if (date < minDate) { toast("45日より前の日付は選べません"); return; }
+const requestedAt = new Date(`${date}T${time}:00`);
+const reason = $("corr-reason").value.trim() || null;
+// 重複チェック用に自分の依頼一覧を先に取る
+const mine = await DB.myCorrectionRequests(ME.id);
+let row;
+if (selVal === "missing") {
+// 押し忘れ：その営業日のレコードがあれば紐づけ、無ければ null で送る
+const field = $("corr-field").value;
+const bdate = bizDate(requestedAt);
+const dayRecs = await DB.myAttendanceSince(ME.id, fmtDate(new Date(Date.now() - 45 * 86400000)));
+const dayRec = dayRecs.find((r) => r.date === bdate) || null;
+const dup = mine.some((c) => c.status === "pending" && c.field === field &&
+(dayRec? c.attendance_id === dayRec.id
+: !c.attendance_id && bizDate(new Date(c.requested_at)) === bdate));
+if (dup) { toast("同じ内容の訂正依頼がすでに出ています"); return; }
+row = {
+id: uid(), staff_id: ME.id, attendance_id: dayRec? dayRec.id: null,
+field, break_index: null,
+requested_at: requestedAt.toISOString(),
+reason, status: "pending", created_at: new Date().toISOString()
+};
+} else {
+const s = corrStamps[Number(selVal)];
+if (!s) { toast("間違えた打刻を選んでね"); return; }
+const dup = mine.some((c) => c.status === "pending" && c.attendance_id === s.attendanceId && c.field === s.field);
+if (dup) { toast("同じ打刻の訂正依頼がすでに出ています"); return; }
+row = {
 id: uid(), staff_id: ME.id, attendance_id: s.attendanceId,
 field: s.field, break_index: s.breakIndex,
-requested_at: new Date(`${date}T${time}:00`).toISOString(),
-reason: $("corr-reason").value.trim() || null,
-status: "pending", created_at: new Date().toISOString()
-});
+requested_at: requestedAt.toISOString(),
+reason, status: "pending", created_at: new Date().toISOString()
+};
+}
+const corrErr = await DB.addCorrectionRequest(row);
 if (corrErr) { toast("保存できませんでした。もう一度試してね"); return;}
 $("corr-reason").value = "";
 toast("訂正をお願いしました。結果はお知らせで届きます");
@@ -1232,7 +1388,12 @@ div.innerHTML =
 <button class="btn-decline" data-decide="rejected">却下する</button></div>`;
 div.querySelectorAll("[data-decide]").forEach((btn) =>
 btn.addEventListener("click", async () => {
-await DB.decideCorrectionRequest(c.id, btn.dataset.decide);
+const decErr = await DB.decideCorrectionRequest(c.id, btn.dataset.decide);
+if (decErr) {
+toast("すでに処理済みか、保存できませんでした");
+renderAdminCorrections();
+return;
+}
 toast(btn.dataset.decide === "approved" ? "承認して訂正しました" : "却下しました");
 renderAdminCorrections(); renderClock();
 }));
@@ -1296,7 +1457,18 @@ const sel = reqState.selected.has(ds)? " selected": "";
 const dowCls = date.getDay() === 0? " sun": date.getDay() === 6? " sat": "";
 return `<button class="cal-day${closed? " closed": ""}${sel}${dowCls}" data-date="${ds}" ${closed? "disabled": ""}>
 <span class="dnum">${d}</span>${closed? '<span class="tag">定休日</span>': tags}</button>`;
-}, (ds) => {
+}, async (ds) => {
+// 提出済み（pending）の日をタップしたら、取り消し確認を出す
+const dayPending = myReqs.filter((r) => r.date === ds && r.status === "pending");
+if (dayPending.length && !reqState.selected.has(ds)) {
+if (confirm("この日の希望を取り消しますか？")) {
+const delErr = await DB.deleteMyRequestsForDate(ME.id, ds);
+if (delErr) { toast("取り消せませんでした。もう一度試してね"); return; }
+toast("希望を取り消しました");
+renderRequest();
+}
+return;
+}
 if (reqState.selected.has(ds)) reqState.selected.delete(ds);
 else reqState.selected.add(ds);
 updateSelectedCount();
@@ -1332,8 +1504,12 @@ state.y = d.getFullYear(); state.m = d.getMonth();
 if (state.selected) state.selected.clear();
 }
 $("btn-submit-requests").addEventListener("click", async () => {
+const submitBtn = $("btn-submit-requests");
+if (submitBtn.disabled) return; // 送信中の連打対策
 if (!reqState.selected.size) { toast("まず日付をタップして選んでね"); return;}
 if (!reqState.band) { toast("区分（ランチ／ディナー／深夜）を選んでね"); return;}
+submitBtn.disabled = true;
+try {
 const existing = await DB.myRequests(ME.id, reqState.y, reqState.m);
 const dup = new Set(existing.map((r) => r.date + "|" + r.band));
 const rows = [...reqState.selected]
@@ -1345,6 +1521,9 @@ if (err1) { toast("保存できませんでした。もう一度試してね"); 
 reqState.selected.clear();
 toast(`${rows.length}日分を提出しました。ありがとう！`);
 renderRequest();
+} finally {
+submitBtn.disabled = false;
+}
 });
 $("btn-copy-prev").addEventListener("click", async () => {
 const prev = new Date(reqState.y, reqState.m - 1, 1);
@@ -1371,7 +1550,7 @@ renderRequest();
 // ============================================================
 // シフト確認
 // ============================================================
-const schState = { y: new Date().getFullYear(), m: new Date().getMonth()};
+const schState = { y: bizDay().getFullYear(), m: bizDay().getMonth()};
 // 月カレンダーの人数チップ用・短い区分表記（管理者用アプリの表記に合わせる）
 const BAND_SHORT = { lunch: "昼", dinner: "D", late: "深夜"};
 async function renderSchedule() {
@@ -1426,13 +1605,14 @@ const sh = short.has(b)? " short": "";
 return `<span class="tag ${b}${mine}${sh}">${BAND_SHORT[b]}${count}</span>`;
 }).join("") + (short.size? '<span class="tag warn">要確認</span>': "");
 const dowCls = date.getDay() === 0? " sun": date.getDay() === 6? " sat": "";
-return `<button class="cal-day${closed? " closed": ""}${ds === fmtDate(new Date())? " today": ""}${dowCls}" data-date="${ds}">
+return `<button class="cal-day${closed? " closed": ""}${ds === bizDate()? " today": ""}${dowCls}" data-date="${ds}">
 <span class="dnum">${d}</span>${closed? '<span class="tag">定休日</span>': tags}</button>`;
 }, (ds) => renderDayDetail(ds, byDate.get(ds) || []));
 // 既定表示：今月を表示しているときは、タップしなくても今日の名前・時間が
 // 見えるよう、日別詳細に今日を出しておく（自動ではスクロールしない）。
 // ほかの月では、前の月の詳細が残らないようカードを閉じる。
-const nowD = new Date();
+// 「今日」は営業日（5時前は前日）で判定する。
+const nowD = bizDay();
 if (y === nowD.getFullYear() && m === nowD.getMonth()) {
 const todayDs = fmtDate(nowD);
 renderDayDetail(todayDs, byDate.get(todayDs) || [], false);
@@ -1582,16 +1762,36 @@ const records = await DB.myAttendanceMonth(staff.id, y, m);
 // 警告表示用に日付を集める。社員は出勤タップのみで退勤不要なので対象外。
 const openRecords = staff.pay_type === "salary"? []:
 records.filter((r) => r.clock_in &&!r.clock_out).map((r) => r.date);
-let workMin = 0, nightMin = 0, otMin = 0, days = 0;
+// 時刻異常（退勤が出勤より前）の日。労働分が負になるため 0 に丸め、
+// 警告表示用に日付を集める（openRecords と同形式）。
+const invalidRecords = staff.pay_type === "salary"? []:
+records.filter((r) => r.clock_in && r.clock_out && new Date(r.clock_out) < new Date(r.clock_in)).map((r) => r.date);
+let workMin = 0, nightMin = 0, otMin = 0, days = 0, weekOtMin = 0;
+const dayList = []; // 週40時間超の判定用 { date, work, dayOt }
 records.forEach((rec) => {
 const segs = segmentsOf(rec);
 if (!segs.length) return;
 days++;
-const w = segs.reduce((a, [s, e]) => a + (e - s) / 60000, 0);
+let w = segs.reduce((a, [s, e]) => a + (e - s) / 60000, 0);
+if (w < 0) w = 0; // 時刻異常は 0 に clamp（日付は invalidRecords で警告）
 workMin += w;
 nightMin += nightMinutes(segs);
-otMin += Math.max(0, w - 480);
+const dayOt = Math.max(0, w - 480);
+otMin += dayOt;
+dayList.push({ date: rec.date, work: w, dayOt });
 });
+// 週40時間超の割増：日曜始まりの週ごとに集計し、
+// （週の労働分 − その週の日次OT分）が 2400分（40時間）を超えた分を週OTとする。
+const weekMap = new Map();
+dayList.forEach((d) => {
+const dt = new Date(d.date + "T00:00:00");
+const sunday = new Date(dt); sunday.setDate(dt.getDate() - dt.getDay());
+const key = fmtDate(sunday);
+const wk = weekMap.get(key) || { work: 0, dayOt: 0 };
+wk.work += d.work; wk.dayOt += d.dayOt;
+weekMap.set(key, wk);
+});
+weekMap.forEach((wk) => { weekOtMin += Math.max(0, (wk.work - wk.dayOt) - 2400); });
 // 辛麺屋出勤手当（cross_allowance が設定されたスタッフのみ：柳村・島本）：
 // 基本BAR勤務のため、辛麺屋に出勤した日は1日あたり cross_allowance 円を
 // 所定時間外賃金として支給する。日数は「その月に打刻（出勤タップ）の記録が
@@ -1652,7 +1852,9 @@ wage = staff.quota_wage; nightIncluded = true; quotaState = "achieved";
 }
 const basePay = Math.round((workMin / 60) * wage);
 const nightPay = nightIncluded? 0: Math.round((nightMin / 60) * wage * PR.nightPremiumRate);
-const otPremium = Math.round((otMin / 60) * wage * PR.overtimePremiumRate);
+// 時間外割増は日次OTと週40時間超OTの合算（同じ料率・同じ丸め）。
+// 日次OTと同じく、night_included 等の条件には連動させない。
+const otPremium = Math.round(((otMin + weekOtMin) / 60) * wage * PR.overtimePremiumRate);
 const otherItems = [...(staff.other_allowances || [])];
 if (otPremium > 0) otherItems.push({ label: "所定時間外割増", amount: otPremium});
 if (crossPay > 0) otherItems.push({ label: "所定時間外賃金", amount: crossPay});
@@ -1669,11 +1871,11 @@ earnings = [
 const gross = earnings.reduce((a, e) => a + e.amount, 0);
 let health = 0, pension = 0, child = 0;
 if (siEnrolled) {
-health = Math.round(gross * PR.healthInsuranceRate);
-pension = Math.round(gross * PR.pensionRate);
-child = Math.round(gross * PR.childSupportRate);
+health = insRound(gross * PR.healthInsuranceRate);
+pension = insRound(gross * PR.pensionRate);
+child = insRound(gross * PR.childSupportRate);
 }
-const emp = staff.employment_insurance_enrolled? Math.round(gross * PR.employmentInsuranceRate): 0;
+const emp = staff.employment_insurance_enrolled? insRound(gross * PR.employmentInsuranceRate): 0;
 const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0);
 const deductions = [
 { label: "健康保険料", amount: health},
@@ -1686,7 +1888,7 @@ const deductions = [
 ];
 const dedTotal = deductions.reduce((a, d) => a + d.amount, 0);
 return {
-days, workMin, otMin, earnings, gross, deductions, dedTotal, openRecords,
+days, workMin, otMin, weekOtMin, earnings, gross, deductions, dedTotal, openRecords, invalidRecords,
 wage, nightIncluded, quotaState, monthSales,
 crossDays, crossRate, crossPay, payType: isSalary? "salary": "hourly",
 net: gross - dedTotal,
@@ -1721,6 +1923,18 @@ nightMin += Math.max(0, Math.min(en, 1740) - Math.max(st, 1320));
 perDay.set(s.date, (perDay.get(s.date) || 0) + (en - st));
 });
 perDay.forEach((mins) => { otMin += Math.max(0, mins - 480); });
+// 週40時間超OT（本計算 computePayroll と同じ論理：日曜始まりの週で集計）
+let weekOtMin = 0;
+const estWeekMap = new Map();
+perDay.forEach((mins, date) => {
+const dt = new Date(date + "T00:00:00");
+const sunday = new Date(dt); sunday.setDate(dt.getDate() - dt.getDay());
+const key = fmtDate(sunday);
+const wk = estWeekMap.get(key) || { work: 0, dayOt: 0 };
+wk.work += mins; wk.dayOt += Math.max(0, mins - 480);
+estWeekMap.set(key, wk);
+});
+estWeekMap.forEach((wk) => { weekOtMin += Math.max(0, (wk.work - wk.dayOt) - 2400); });
 const days = perDay.size;
 let wage = staff.hourly_wage || PR.defaultHourlyWage;
 let nightIncluded =!!staff.night_included;
@@ -1736,15 +1950,15 @@ const siEnrolled = staff.social_insurance != null? !!staff.social_insurance: !!s
 const calcNet = (w, ni) => {
 const basePay = Math.round((workMin / 60) * w);
 const nightPay = ni? 0: Math.round((nightMin / 60) * w * PR.nightPremiumRate);
-const otPremium = Math.round((otMin / 60) * w * PR.overtimePremiumRate);
+const otPremium = Math.round(((otMin + weekOtMin) / 60) * w * PR.overtimePremiumRate);
 const gross = basePay + nightPay + otPremium
 + (staff.position_allowance || 0) + (staff.deemed_overtime || 0)
 + (staff.transport_allowance || 0) + (staff.drink_back || 0)
 + (staff.other_allowances || []).reduce((a, o) => a + o.amount, 0);
-const health = siEnrolled? Math.round(gross * PR.healthInsuranceRate): 0;
-const pension = siEnrolled? Math.round(gross * PR.pensionRate): 0;
-const child = siEnrolled? Math.round(gross * PR.childSupportRate): 0;
-const emp = staff.employment_insurance_enrolled? Math.round(gross * PR.employmentInsuranceRate): 0;
+const health = siEnrolled? insRound(gross * PR.healthInsuranceRate): 0;
+const pension = siEnrolled? insRound(gross * PR.pensionRate): 0;
+const child = siEnrolled? insRound(gross * PR.childSupportRate): 0;
+const emp = staff.employment_insurance_enrolled? insRound(gross * PR.employmentInsuranceRate): 0;
 const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0);
 const ded = health + pension + child + emp + tax
 + (staff.advance_payment || 0) + (staff.resident_tax || 0);
@@ -1775,7 +1989,7 @@ else if (e.quotaState === "missed") notes.push("今月の売上はノルマ未�
 $("pay-est-note").textContent = notes.join(" ");
 }
 
-const payState = { y: new Date().getFullYear(), m: new Date().getMonth()};
+const payState = { y: bizDay().getFullYear(), m: bizDay().getMonth()};
 let lastPayroll = null;
 async function renderPay() {
 const { y, m} = payState;
@@ -1815,6 +2029,7 @@ p.deductions.map((d) => row(d.label, fmtYen(d.amount))).join("") +
 `<tr class="total"><td>控除合計</td><td class="num">${fmtYen(p.dedTotal)}</td></tr>`;
 const remarkLines = [`所属店舗：${esc(ME.shop_name || "辛麺屋 物語 中町本店")}`];
 if (p.openRecords && p.openRecords.length) remarkLines.push(`⚠ 退勤打刻がない日があります（${p.openRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日の給与は計算に入っていません。打刻の訂正依頼を出してください。`);
+if (p.invalidRecords && p.invalidRecords.length) remarkLines.push(`⚠ 時刻異常${p.invalidRecords.length}日（${p.invalidRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）：退勤が出勤より前の日があります。この日の労働時間は0として計算しています。打刻の訂正依頼を出してください。`);
 if (p.crossPay > 0) remarkLines.push(`辛麺屋出勤手当 ${fmtYen(p.crossRate)} × ${p.crossDays}日分を、所定時間外賃金として加算しています。`);
 if (p.payType === "salary") remarkLines.push(`社員（月給制）のため、固定給（基本給＋各種手当）で計算しています。`);
 if (p.quotaState === "achieved") remarkLines.push(`今月はノルマ達成のため、時給${fmtYen(p.wage)}（深夜手当込み）で計算しています。`);
@@ -1971,7 +2186,11 @@ div.innerHTML =
 div.querySelectorAll("[data-act]").forEach((btn) =>
 btn.addEventListener("click", async () => {
 const ansErr = await DB.answerWorkRequest(btn.dataset.wr, btn.dataset.act === "accept"? "accepted": "declined");
-if (ansErr) { toast("送信できませんでした。もう一度試してね"); return; }
+if (ansErr) {
+toast(ansErr.code === "already_answered"? "すでに回答済みです": "送信できませんでした。もう一度試してね");
+renderInbox();
+return;
+}
 await DB.markNotificationRead(n.id);
 toast(btn.dataset.act === "accept"? "承諾しました。確定シフトに入りました": "辞退を伝えました");
 renderInbox(); refreshInboxBadge();
@@ -2084,8 +2303,8 @@ toast("通知の設定に失敗しました");
 //   （訂正承認と希望閲覧は従来の導線のまま）。
 // ・給与計算は既存の computePayroll をそのまま使う（計算は変えない）。
 // ============================================================
-const admState = { y: new Date().getFullYear(), m: new Date().getMonth(),
-day: fmtDate(new Date()), editDate: fmtDate(new Date()), payDetailId: null};
+const admState = { y: bizDay().getFullYear(), m: bizDay().getMonth(),
+day: bizDate(), editDate: bizDate(), payDetailId: null};
 let admPayrolls = []; // {staff, p} 給与一覧の計算結果（CSV・コピー用に保持）
 const IS_ADMIN = () =>!!ME && ME.role === "admin";
 
@@ -2248,7 +2467,7 @@ reqMap.get(k).push(r);
 });
 admGridCache = { shiftMap, reqMap};
 const days = new Date(y, m + 1, 0).getDate();
-const todayDs = fmtDate(new Date());
+const todayDs = bizDate();
 let head = `<tr><th class="g-name">スタッフ</th>`;
 for (let d = 1; d <= days; d++) {
 const dt = new Date(y, m, d);
@@ -2413,7 +2632,7 @@ const p = await computePayroll(s, y, m);
 // 社員（月給制）と管理者本人は概算の対象外。CSV・コピー出力は従来どおり
 // 実績ベースの p だけを使う（概算を税理士送付用に混ぜない）。
 let est = null;
-if (s.pay_type!== "salary" && s.role!== "admin" && p.days === 0 && !(p.openRecords && p.openRecords.length)) {
+if (s.pay_type!== "salary" && s.role!== "admin" && p.days === 0 && !(p.openRecords && p.openRecords.length) && !(p.invalidRecords && p.invalidRecords.length)) {
 const e = await computeShiftEstimate(s, y, m);
 if (e.shiftCount > 0) est = e;
 }
@@ -2427,7 +2646,7 @@ $("adm-pay-list").innerHTML = admPayrolls.map(({ staff: s, p, est }, i) => est?
 </button>`:
 `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
 <span><span class="pname">${esc(s.name)}</span><br>
-<span class="adm-pay-sub">支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}／${p.days}日${p.openRecords && p.openRecords.length? `／⚠退勤なし${p.openRecords.length}日`: ""}</span></span>
+<span class="adm-pay-sub">支給 ${fmtYen(p.gross)}／控除 ${fmtYen(p.dedTotal)}／${p.days}日${p.openRecords && p.openRecords.length? `／⚠退勤なし${p.openRecords.length}日`: ""}${p.invalidRecords && p.invalidRecords.length? `／⚠時刻異常${p.invalidRecords.length}日`: ""}</span></span>
 <span class="pnet">${fmtYen(p.net)}</span>
 </button>`).join("");
 $("adm-pay-list").querySelectorAll("[data-pay-idx]").forEach((b) =>
