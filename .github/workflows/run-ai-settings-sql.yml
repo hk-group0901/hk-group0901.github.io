@@ -40,6 +40,12 @@ jobs:
           revoke all on public.app_settings from authenticated;
           revoke all on public.app_settings from public;
 
+          -- Edge Function（read-purchase-photo）だけは Service Role で読む
+          grant select on public.app_settings to service_role;
+
+          -- PostgREST のスキーマキャッシュを更新（新規テーブルを即時反映）
+          notify pgrst, 'reload schema';
+
           -- ---------- RPC：キー保存 ----------
           create or replace function public.set_ai_key(p_value text)
           returns void
