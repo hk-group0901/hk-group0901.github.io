@@ -1,0 +1,171 @@
+name: Run inventory SQL (schema + seed)
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write SQL file
+        run: |
+          cat > inventory-schema.sql <<'EOF_INV_SQL'
+          -- ============================================================
+          -- 辛麺屋 物語 在庫管理アプリ：テーブル作成＋初期データ
+          -- 対象：Supabase プロジェクト karamenya-staff (wdbkdwhtocbdaufxufqs)
+          -- 実行：GitHub Actions ワークフロー run-inventory-sql.yml（Management API）
+          --       または Supabase SQL Editor。冪等（何度実行しても同じ結果）。
+          -- シードは Muse Space「辛麺屋 在庫管理」の listitems 取得値（2026-12-04、
+          -- アクティブな59品目）。在庫数は全品目 0、発注点は Space 側設定値どおり。
+          -- ============================================================
+
+          -- ---------- テーブル ----------
+          create table if not exists public.inventory_items (
+            id bigint generated always as identity primary key,
+            name text not null unique,
+            category text not null default '食材',
+            unit text not null default '',
+            supplier text not null default '',
+            reorder_point numeric,
+            stock_qty numeric not null default 0,
+            sort_order int not null default 0,
+            active boolean not null default true,
+            created_at timestamptz not null default now(),
+            updated_at timestamptz not null default now()
+          );
+
+          create table if not exists public.stock_events (
+            id bigint generated always as identity primary key,
+            item_id bigint not null references public.inventory_items(id) on delete restrict,
+            type text not null check (type in ('in', 'out', 'stocktake', 'adjust')),
+            delta numeric not null default 0,
+            before_qty numeric not null,
+            after_qty numeric not null,
+            note text,
+            created_by uuid,
+            created_at timestamptz not null default now()
+          );
+
+          create index if not exists stock_events_item_idx
+            on public.stock_events (item_id, created_at desc);
+          create index if not exists stock_events_created_idx
+            on public.stock_events (created_at desc);
+
+          -- ---------- updated_at 自動更新 ----------
+          create or replace function public.inventory_touch_updated_at()
+          returns trigger language plpgsql as $$
+          begin
+            new.updated_at = now();
+            return new;
+          end $$;
+
+          drop trigger if exists inventory_items_touch on public.inventory_items;
+          create trigger inventory_items_touch
+            before update on public.inventory_items
+            for each row execute function public.inventory_touch_updated_at();
+
+          -- ---------- RLS ----------
+          -- ログイン済み（authenticated）は両テーブル全操作可。anon は不可。
+          alter table public.inventory_items enable row level security;
+          alter table public.stock_events enable row level security;
+
+          drop policy if exists inv_items_auth_all on public.inventory_items;
+          create policy inv_items_auth_all on public.inventory_items
+            for all to authenticated using (true) with check (true);
+
+          drop policy if exists stock_events_auth_all on public.stock_events;
+          create policy stock_events_auth_all on public.stock_events
+            for all to authenticated using (true) with check (true);
+
+          -- ---------- 権限（GRANT が無いと RLS 以前に弾かれる） ----------
+          grant select, insert, update, delete on public.inventory_items to authenticated;
+          grant select, insert, update, delete on public.stock_events to authenticated;
+          grant usage, select on all sequences in schema public to authenticated;
+          revoke all on public.inventory_items from anon;
+          revoke all on public.stock_events from anon;
+
+          -- ---------- シード（Space の listitems 取得値・59品目） ----------
+          insert into public.inventory_items
+            (name, category, unit, supplier, reorder_point, stock_qty, sort_order)
+          values
+            ('ロイヤルキング 料理酒 1.8L', '食材', '本', '株式会社成松', 1, 0, 1),
+            ('河中農園 きみ恋卵 10kg', '食材', '箱', '株式会社成松', 2, 0, 2),
+            ('信明 味付メンマ 1kg', '食材', '袋', '株式会社成松', 0, 0, 4),
+            ('夜市にらまんじゅう 30g×30個', '食材', '袋', '株式会社成松', 2, 0, 5),
+            ('甘利香辛 K唐辛子SR 1kg', '食材', '袋', '株式会社成松', 2, 0, 7),
+            ('コック 塩コショー 1Kg', '食材', 'kg', '株式会社成松', 0, 0, 8),
+            ('サンサス 冷麺/特上 150g×60', '食材', '箱', '株式会社成松', 1, 0, 9),
+            ('サンサス 冷やし中華 170g×60P', '食材', '箱', '株式会社成松', 1, 0, 10),
+            ('サンサス なつかしうどん 200g×60', '食材', '箱', '株式会社成松', 1, 0, 11),
+            ('純粋はちみつ/チューブ 1kg', '食材', '', '株式会社成松', 1, 0, 12),
+            ('味の素 1Kg袋', '食材', 'kg', '株式会社成松', 0, 0, 13),
+            ('三共 バジルペースト 500g', '食材', '袋', '株式会社成松', 1, 0, 14),
+            ('ヤマエ 宮崎辛みそ 180g', '食材', '個', '株式会社成松', 5, 0, 15),
+            ('フンドーキン かぼすポン酢 1.8L', '食材', '本', '株式会社成松', 1, 0, 16),
+            ('オタフク ぎょうざのたれ 1.8L', '食材', '', '株式会社成松', 1, 0, 17),
+            ('Jオイル 一番搾りキャノーラ油 1350g', '食材', '本', '株式会社成松', 1, 0, 20),
+            ('かどや 純正ごま油 1650g', '食材', '本', '株式会社成松', 1, 0, 21),
+            ('ミックスチーズ 1kg', '食材', '', '株式会社成松', 2, 0, 22),
+            ('アジア 刻み高菜 1kg', '食材', '袋', '株式会社成松', 1, 0, 23),
+            ('TO 韓国料理用唐辛子/荒 1kg', '食材', '袋', '株式会社成松', 2, 0, 25),
+            ('八ちゃん 本焼きなすカット 1kg', '食材', '袋', '株式会社成松', 1, 0, 28),
+            ('京都 中国 青ネギカット 500g', '食材', '袋', '株式会社成松', 1, 0, 29),
+            ('Y コリコリ新食感チャンジャ 500g', '食材', '個', '株式会社成松', 1, 0, 30),
+            ('塩味枝豆 500g', '食材', '', '株式会社成松', 1, 0, 32),
+            ('有紀 ラー油 920g', '食材', '本', '株式会社成松', 1, 0, 35),
+            ('むきにんにく 500g', '食材', '袋', '株式会社成松', 2, 0, 36),
+            ('森永 デイリーバニラ 2L', '食材', '個', '株式会社成松', 0, 0, 39),
+            ('エバラ 彩り梅だれ 585g', '食材', '本', '株式会社成松', 2, 0, 40),
+            ('信明 卸ししょうが 1kg', '食材', '', '株式会社成松', 0, 0, 41),
+            ('ニラ', '食材', '本', 'ハピネス', 0, 0, 201),
+            ('ミンチ', '食材', '㌔', '本山精肉店', 2, 0, 301),
+            ('なんこつ', '食材', '㌔', '本山精肉店', 0, 0, 302),
+            ('餃子', '食材', '個', '餃子の丸岡', 0, 0, 401),
+            ('トマトソース', '食材', '本', '日本食研', 6, 0, 501),
+            ('辛麺スープ', '食材', 'ケース', '株式会社HAKUEN', 1, 0, 601),
+            ('アサヒ 一級茶葉 烏龍茶 瓶 200ml', '飲料・酒類', '本', '有限会社今別府酒店', 3, 0, 101),
+            ('アサヒ バヤリースオレンジ 瓶 200ml', '飲料・酒類', '本', '有限会社今別府酒店', 3, 0, 102),
+            ('アサヒ ウィルキンソン ドライジンジャー 瓶 190ml', '飲料・酒類', '本', '有限会社今別府酒店', 3, 0, 103),
+            ('コカ・コーラ 瓶 190ml', '飲料・酒類', '本', '有限会社今別府酒店', 5, 0, 104),
+            ('霧島《宮崎限定》20度 パック 1800ml', '飲料・酒類', '本', '有限会社今別府酒店', 0, 0, 105),
+            ('黒霧島 20度 耐パック 1800', '飲料・酒類', '本', '有限会社今別府酒店', 0, 0, 106),
+            ('アサヒ 中瓶 ドライ 500ml', '飲料・酒類', '本', '有限会社今別府酒店', 20, 0, 107),
+            ('ブラックニッカ クリアハイボール 缶 250ml', '飲料・酒類', '本', '有限会社今別府酒店', 10, 0, 108),
+            ('エルヴェール ペーパータオル 小判 200枚×5P', '消耗品', '', '株式会社成松', null, 0, 33),
+            ('ダイアラップ エコピタッ 30cm×100', '消耗品', '個', 'ハピネス', 1, 0, 34),
+            ('ソフトパックティッシュ 5個入', '消耗品', '個', '株式会社成松', 2, 0, 38),
+            ('割り箸', '消耗品', '', 'ハピネス', 2, 0, 202),
+            ('紙エプロン', '消耗品', '袋', 'ハピネス', 1, 0, 203),
+            ('辛麺18容器', '消耗品', '', 'ハピネス', 1, 0, 204),
+            ('18中蓋', '消耗品', '', 'ハピネス', 1, 0, 205),
+            ('18上蓋', '消耗品', '', 'ハピネス', 1, 0, 206),
+            ('20容器', '消耗品', '', 'ハピネス', 1, 0, 207),
+            ('20中蓋', '消耗品', '', 'ハピネス', 1, 0, 208),
+            ('20上蓋', '消耗品', '', 'ハピネス', 1, 0, 209),
+            ('サイド容器', '消耗品', '', 'ハピネス', 1, 0, 210),
+            ('なんこつ容器', '消耗品', '', 'ハピネス', 1, 0, 211),
+            ('ポリ袋 S', '消耗品', '', 'ハピネス', 1, 0, 212),
+            ('ポリ袋 M', '消耗品', '', 'ハピネス', 1, 0, 213),
+            ('ポリ袋 L', '消耗品', '', 'ハピネス', 1, 0, 214)
+          on conflict (name) do nothing;
+          EOF_INV_SQL
+      - name: Run SQL via Management API
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+          sql = open("inventory-schema.sql", encoding="utf-8").read()
+          print("SQL result:", run_query(sql)[:500])
+          verify = run_query("select count(*) as items from public.inventory_items where active;")
+          print("Verify:", verify)
+          print("INVENTORY_SQL_DONE")
+          PYEOF
