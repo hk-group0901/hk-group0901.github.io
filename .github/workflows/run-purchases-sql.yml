@@ -1,0 +1,127 @@
+name: Run purchases SQL (purchases + unit_price + storage)
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write SQL file
+        run: |
+          cat > purchases-schema.sql <<'EOF_PUR_SQL'
+          -- ============================================================
+          -- 辛麺屋 物語 在庫管理アプリ：仕入れ（写真AI読み取り）まわりの追加
+          -- 対象：Supabase プロジェクト karamenya-staff (wdbkdwhtocbdaufxufqs)
+          -- 実行：GitHub Actions ワークフロー run-purchases-sql.yml（Management API）
+          --       または Supabase SQL Editor。冪等（何度実行しても同じ結果）。
+          -- 内容：
+          --   - purchases / purchase_items テーブル
+          --   - inventory_items.unit_price（単価。在庫金額＝在庫数×単価 の計算用）
+          --   - Storage バケット purchase-photos（private）
+          --   - RLS・GRANT は authenticated のみ可、anon 不可（既存テーブルと同じ方針）
+          -- ============================================================
+
+          -- ---------- 単価カラム（在庫金額の計算用） ----------
+          alter table public.inventory_items
+            add column if not exists unit_price numeric;
+
+          -- ---------- 仕入れテーブル ----------
+          create table if not exists public.purchases (
+            id bigint generated always as identity primary key,
+            purchase_date date not null,
+            supplier text not null default '',
+            total_amount numeric not null default 0,
+            note text,
+            photo_path text,
+            created_by uuid,
+            created_at timestamptz not null default now()
+          );
+
+          create table if not exists public.purchase_items (
+            id bigint generated always as identity primary key,
+            purchase_id bigint not null references public.purchases(id) on delete cascade,
+            name text not null,
+            qty numeric,
+            unit_price numeric,
+            amount numeric,
+            item_id bigint references public.inventory_items(id) on delete set null
+          );
+
+          create index if not exists purchases_date_idx
+            on public.purchases (purchase_date desc);
+          create index if not exists purchase_items_purchase_idx
+            on public.purchase_items (purchase_id);
+
+          -- ---------- RLS ----------
+          -- ログイン済み（authenticated）は全操作可。anon は不可。
+          alter table public.purchases enable row level security;
+          alter table public.purchase_items enable row level security;
+
+          drop policy if exists purchases_auth_all on public.purchases;
+          create policy purchases_auth_all on public.purchases
+            for all to authenticated using (true) with check (true);
+
+          drop policy if exists purchase_items_auth_all on public.purchase_items;
+          create policy purchase_items_auth_all on public.purchase_items
+            for all to authenticated using (true) with check (true);
+
+          -- ---------- 権限（GRANT が無いと RLS 以前に弾かれる） ----------
+          grant select, insert, update, delete on public.purchases to authenticated;
+          grant select, insert, update, delete on public.purchase_items to authenticated;
+          grant usage, select on all sequences in schema public to authenticated;
+          revoke all on public.purchases from anon;
+          revoke all on public.purchase_items from anon;
+
+          -- ---------- Storage バケット（写真用・非公開） ----------
+          insert into storage.buckets (id, name, public)
+          values ('purchase-photos', 'purchase-photos', false)
+          on conflict (id) do nothing;
+
+          -- バケット内のオブジェクトは authenticated のみ読み書き可。anon は不可。
+          drop policy if exists purchase_photos_auth_select on storage.objects;
+          create policy purchase_photos_auth_select on storage.objects
+            for select to authenticated
+            using (bucket_id = 'purchase-photos');
+
+          drop policy if exists purchase_photos_auth_insert on storage.objects;
+          create policy purchase_photos_auth_insert on storage.objects
+            for insert to authenticated
+            with check (bucket_id = 'purchase-photos');
+
+          drop policy if exists purchase_photos_auth_update on storage.objects;
+          create policy purchase_photos_auth_update on storage.objects
+            for update to authenticated
+            using (bucket_id = 'purchase-photos')
+            with check (bucket_id = 'purchase-photos');
+
+          drop policy if exists purchase_photos_auth_delete on storage.objects;
+          create policy purchase_photos_auth_delete on storage.objects
+            for delete to authenticated
+            using (bucket_id = 'purchase-photos');
+          EOF_PUR_SQL
+      - name: Run SQL via Management API
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+          sql = open("purchases-schema.sql", encoding="utf-8").read()
+          print("SQL result:", run_query(sql)[:500])
+          verify = run_query(
+              "select (select count(*) from public.purchases) as purchases, "
+              "(select count(*) from information_schema.columns "
+              "  where table_schema='public' and table_name='inventory_items' "
+              "  and column_name='unit_price') as unit_price_col, "
+              "(select count(*) from storage.buckets where id='purchase-photos') as bucket;")
+          print("Verify:", verify)
+          print("PURCHASES_SQL_DONE")
+          PYEOF
