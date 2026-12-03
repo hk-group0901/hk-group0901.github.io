@@ -17,8 +17,9 @@ jobs:
           // 仕入れ写真（納品書・領収書／価格変更のお知らせ）の AI 読み取り
           // 在庫管理アプリの「仕入れ」タブから呼ばれる。
           // 入力: { photo_path }  … Storage バケット purchase-photos 内のパス
-          // 処理: Supabase Auth の JWT を検証 → Service Role で画像を取得 →
-          //       Google Gemini API で書類の種類を判定して情報を抽出
+          // 処理: apikey ヘッダーの存在を確認（ログインは不要。Supabase の
+          //       ゲートウェイ側でも apikey 検証は入る）→ Service Role で画像を
+          //       取得 → Google Gemini API で書類の種類を判定して情報を抽出
           // 出力: 書類が納品書・領収書・請求書なら
           //         { doc_type: "purchase", date, supplier, total_amount, items }
           //       価格変更（改定・値上げ等）のお知らせなら
@@ -26,8 +27,8 @@ jobs:
           //           items: [{ name, old_unit_price, new_unit_price, effective_date }] }
           //       抽出 JSON をそのまま返す（保存はクライアント側が確認後に行う）
           // Gemini API キー:
-          //   アプリの設定画面から登録し、DB（app_settings テーブル）に保存する。
-          //   この関数は Service Role で app_settings から読み取る。
+          //   DB（app_settings テーブル）に登録済み。この関数は Service Role で
+          //   app_settings から読み取る（キーの登録・変更は管理側でのみ行う）。
           //   GitHub Secrets / Supabase Secret は使わない。
           // 必要な Secrets:
           //   SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY … 自動注入
@@ -53,23 +54,6 @@ jobs:
               Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
               { auth: { persistSession: false } },
             );
-          }
-
-          /** 呼び出し元の Supabase Auth JWT を検証する。OK ならユーザー、NG なら null。 */
-          async function verifyUser(req: Request) {
-            const auth = req.headers.get("authorization");
-            if (!auth) return null;
-            const sb = createClient(
-              Deno.env.get("SUPABASE_URL")!,
-              Deno.env.get("SUPABASE_ANON_KEY")!,
-              {
-                global: { headers: { Authorization: auth } },
-                auth: { persistSession: false },
-              },
-            );
-            const { data, error } = await sb.auth.getUser();
-            if (error || !data.user) return null;
-            return data.user;
           }
 
           /** ArrayBuffer → base64（大きな画像でもスタック溢れしないよう分割して変換） */
@@ -181,8 +165,11 @@ jobs:
             if (req.method !== "POST") return jsonResponse({ error: "POST only" }, 405);
 
             try {
-              const user = await verifyUser(req);
-              if (!user) return jsonResponse({ error: "unauthorized: valid login required" }, 401);
+              // ログインは不要。apikey ヘッダーがあることだけを確認する
+              // （値の検証は Supabase のゲートウェイ側でも行われる）。
+              if (!req.headers.get("apikey")) {
+                return jsonResponse({ error: "apikey header required" }, 401);
+              }
 
               const body = await req.json().catch(() => ({}));
               const photoPath = body.photo_path;
@@ -193,7 +180,7 @@ jobs:
               // Service Role クライアント（AIキーの読み取りと Storage の取得に使う）
               const sb = serviceClient();
 
-              // Gemini API キーは DB（app_settings）から読む。アプリの設定画面で登録する。
+              // Gemini API キーは DB（app_settings）から読む（管理側で登録済み）。
               const { data: keyRow, error: keyErr } = await sb
                 .from("app_settings")
                 .select("value")
@@ -202,7 +189,7 @@ jobs:
               const geminiKey = keyRow?.value?.trim();
               if (keyErr || !geminiKey) {
                 return jsonResponse(
-                  { error: "AIキーが未設定です。アプリの設定からキーを登録してください" },
+                  { error: "AIキーが未設定です。管理者に連絡してください" },
                   500,
                 );
               }
