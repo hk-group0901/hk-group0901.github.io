@@ -1,0 +1,101 @@
+name: Run anon-access SQL (inventory tables anon policies)
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write SQL file
+        run: |
+          cat > anon-access-schema.sql <<'EOF_ANON_SQL'
+          -- ============================================================
+          -- 辛麺屋 物語 在庫管理アプリ：ログインなし（anon）アクセスの追加
+          -- 対象：Supabase プロジェクト karamenya-staff (wdbkdwhtocbdaufxufqs)
+          -- 実行：GitHub Actions ワークフロー run-anon-access-sql.yml（Management API）
+          --       または Supabase SQL Editor。冪等（何度実行しても同じ結果）。
+          -- 背景：ユーザーの決定により、在庫管理アプリはログイン画面をなくし、
+          --       全ての通信を anon キーで行う。そのため在庫系テーブルと
+          --       写真バケットに anon 向けの GRANT と RLS ポリシーを追加する。
+          -- 注意：
+          --   - 既存の authenticated ポリシーは残す（スタッフアプリ等の影響なし）。
+          --   - app_settings と AIキー管理 RPC（set_ai_key / get_ai_key_status）には
+          --     一切触れない（従来どおり authenticated のみ）。
+          --   - delete は purchases / price_changes のみ anon に許可する
+          --     （purchase_items は purchases の削除に on delete cascade で追随する）。
+          -- ============================================================
+
+          -- ---------- テーブル権限（GRANT が無いと RLS 以前に弾かれる） ----------
+          grant select, insert, update on public.inventory_items to anon;
+          grant select, insert, update on public.stock_events to anon;
+          grant select, insert, update, delete on public.purchases to anon;
+          grant select, insert, update on public.purchase_items to anon;
+          grant select, insert, update, delete on public.price_changes to anon;
+          -- identity 列の採番に必要
+          grant usage, select on all sequences in schema public to anon;
+
+          -- ---------- RLS ポリシー（anon） ----------
+          drop policy if exists inv_items_anon_all on public.inventory_items;
+          create policy inv_items_anon_all on public.inventory_items
+            for all to anon using (true) with check (true);
+
+          drop policy if exists stock_events_anon_all on public.stock_events;
+          create policy stock_events_anon_all on public.stock_events
+            for all to anon using (true) with check (true);
+
+          drop policy if exists purchases_anon_all on public.purchases;
+          create policy purchases_anon_all on public.purchases
+            for all to anon using (true) with check (true);
+
+          drop policy if exists purchase_items_anon_all on public.purchase_items;
+          create policy purchase_items_anon_all on public.purchase_items
+            for all to anon using (true) with check (true);
+
+          drop policy if exists price_changes_anon_all on public.price_changes;
+          create policy price_changes_anon_all on public.price_changes
+            for all to anon using (true) with check (true);
+
+          -- ---------- Storage（写真バケット purchase-photos） ----------
+          -- anon の読み取り（サムネイル表示・署名付きURL発行）とアップロードを許可。
+          -- 既存の authenticated ポリシーは残す。
+          drop policy if exists purchase_photos_anon_select on storage.objects;
+          create policy purchase_photos_anon_select on storage.objects
+            for select to anon
+            using (bucket_id = 'purchase-photos');
+
+          drop policy if exists purchase_photos_anon_insert on storage.objects;
+          create policy purchase_photos_anon_insert on storage.objects
+            for insert to anon
+            with check (bucket_id = 'purchase-photos');
+          EOF_ANON_SQL
+      - name: Run SQL via Management API
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+          sql = open("anon-access-schema.sql", encoding="utf-8").read()
+          print("SQL result:", run_query(sql)[:500])
+          verify = run_query(
+              "select "
+              "(select count(*) from pg_policies "
+              "  where schemaname='public' "
+              "  and tablename in ('inventory_items','stock_events','purchases','purchase_items','price_changes') "
+              "  and 'anon' = any(roles)) as table_anon_policies, "
+              "(select count(*) from pg_policies "
+              "  where schemaname='storage' and tablename='objects' "
+              "  and policyname like 'purchase_photos_anon_%') as storage_anon_policies, "
+              "(select count(*) from pg_policies "
+              "  where schemaname='public' and tablename='app_settings') as app_settings_policies;")
+          print("Verify:", verify)
+          print("ANON_ACCESS_SQL_DONE")
+          PYEOF
