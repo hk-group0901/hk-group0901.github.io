@@ -51,6 +51,7 @@
     </div>
     <div class="header-right">
       <div class="user-mail" id="user-mail"></div>
+      <button class="btn-small" id="btn-settings" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>設定</button>
       <button class="btn-small" id="btn-logout" type="button">ログアウト</button>
     </div>
   </header>
@@ -97,6 +98,11 @@
       <input id="photo-input" type="file" accept="image/*" style="display:none">
       <div id="purchase-summary"></div>
       <div id="purchase-list"></div>
+
+      <div class="cat-head" style="margin-top:28px">価格変更</div>
+      <p class="hint">価格変更のお知らせも「写真で登録」から読み取れます。適用開始日が来たら、品目の単価へ自動で反映されます。</p>
+      <button class="btn-ghost" id="btn-pc-manual" type="button" style="width:100%;margin-bottom:14px">＋ 価格変更を手入力で追加</button>
+      <div id="price-change-list"></div>
     </section>
   </main>
 
@@ -228,6 +234,51 @@
         <button class="btn-primary" id="pur-save" type="submit">登録する</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- ============ 価格変更登録モーダル ============ -->
+<div id="pc-modal" class="modal" style="display:none">
+  <div class="modal-card">
+    <div class="modal-title">価格変更を登録</div>
+    <div class="modal-item" id="pc-status"></div>
+    <img id="pc-photo-preview" alt="" style="display:none">
+    <form id="pc-form">
+      <div class="field">
+        <label for="pc-supplier">仕入先</label>
+        <input id="pc-supplier" type="text" maxlength="60" placeholder="例：株式会社成松">
+      </div>
+      <div class="field">
+        <label for="pc-notice-date">お知らせの日付</label>
+        <input id="pc-notice-date" type="date">
+      </div>
+      <div class="field">
+        <label>品目ごとの新価格と適用開始日</label>
+        <div id="pc-items"></div>
+        <button class="btn-ghost" id="pc-add-row" type="button" style="width:100%;margin-top:8px">＋ 品目を1行追加</button>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-ghost" id="pc-cancel" type="button">やめる</button>
+        <button class="btn-primary" id="pc-save" type="submit">登録する</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ============ 設定モーダル ============ -->
+<div id="settings-modal" class="modal" style="display:none">
+  <div class="modal-card">
+    <div class="modal-title">設定</div>
+    <div class="field" style="margin-top:16px">
+      <label for="ai-key-input">AIキー（写真読み取り用）</label>
+      <p class="hint" id="ai-key-status" style="margin-bottom:8px">状態を確認しています…</p>
+      <input id="ai-key-input" type="password" autocomplete="off" placeholder="Google AI Studio で発行したキーを貼り付け">
+      <p class="hint" style="margin-top:8px">キーはこのアプリのデータベースに保存され、写真の読み取りにだけ使います。保存すると入力欄は空になります（キーの内容は画面に表示されません）。</p>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="settings-close" type="button">閉じる</button>
+      <button class="btn-primary" id="ai-key-save" type="button">キーを保存</button>
+    </div>
   </div>
 </div>
 

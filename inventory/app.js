@@ -3,6 +3,7 @@
 - ログイン（Supabase Auth、スタッフアプリと同じアカウント）
 - 在庫 / 発注 / 棚卸し / 履歴 / 仕入れ の5タブ
 - 仕入れは写真（納品書・領収書）を Edge Function 経由で AI 読み取りして登録
+- 価格変更のお知らせの写真も同じ入口で読み取り、適用開始日に単価へ自動反映
 - 在庫数の変更は必ず stock_events への記録とセットで行う
   （in=入庫 / out=使用 / stocktake=棚卸し / adjust=直接設定）
 接続情報は config.js。
@@ -23,6 +24,7 @@ let editTarget = null; // 編集モーダルの対象（null=新規）
 let purchases = [];   // purchases（表示中の月）+ items をぶら下げた形
 let purMonth = null;  // 仕入れタブの表示月 'YYYY-MM'
 let purPhotoPath = null; // 登録フォームに添付中の写真（Storage パス）
+let priceChanges = []; // price_changes（全件。適用待ち・適用済み）
 
 // ---------- ユーティリティ ----------
 const $ = (id) => document.getElementById(id);
@@ -72,6 +74,16 @@ async function loadAll() {
   items = ri.data || [];
   events = re.data || [];
   if (!purMonth) purMonth = monthOf(new Date());
+  // 価格変更：読み込んで、適用日が来ているものを単価へ自動反映する
+  await loadPriceChanges();
+  const appliedCount = await applyDuePriceChanges();
+  if (appliedCount > 0) {
+    const { data } = await sb.from("inventory_items").select("*").eq("active", true).order("sort_order", { ascending: true });
+    if (data) items = data;
+    const { data: ev } = await sb.from("stock_events").select("*, inventory_items(name, unit)").order("created_at", { ascending: false }).limit(200);
+    if (ev) events = ev;
+    toast(`価格変更を ${appliedCount} 件、単価に反映しました`);
+  }
   await loadPurchases();
   renderAll();
 }
@@ -214,7 +226,7 @@ function renderHistory() {
   }).join("");
 }
 
-function renderAll() { renderStock(); renderOrder(); renderCount(); renderHistory(); renderPurchases(); }
+function renderAll() { renderStock(); renderOrder(); renderCount(); renderHistory(); renderPurchases(); renderPriceChanges(); }
 
 // ---------- 数量モーダル ----------
 function openQty(item, type) {
@@ -448,6 +460,18 @@ function openPurchaseForm(statusText) {
 }
 function closePurchase() { $("purchase-modal").style.display = "none"; purPhotoPath = null; }
 
+// 読み取り失敗時の表示。AIキー未設定なら設定画面へ誘導する。
+function showAiError(rawMsg) {
+  const msg = String(rawMsg || "");
+  if (msg.includes("AIキーが未設定")) {
+    $("pur-status").textContent =
+      "AIキーが未設定です。右上の「設定」ボタンからAIキーを登録してください（手入力での登録もできます）。";
+    toast("AIキーが未設定です。右上の「設定」から登録してください");
+  } else {
+    $("pur-status").textContent = "読み取りに失敗しました：" + msg + "　手入力で登録できます。";
+  }
+}
+
 // 写真 → Storage アップロード → Edge Function で読み取り
 async function handlePhotoFile(file) {
   if (!file) return;
@@ -470,13 +494,34 @@ async function handlePhotoFile(file) {
     body: { photo_path: path },
   });
   if (error) {
-    $("pur-status").textContent =
-      "読み取りに失敗しました：" + (error.message || error) +
-      "　手入力で登録できます。";
+    // 関数の応答ボディ（{ error: ... }）が取れればそちらを優先する
+    let msg = error.message || String(error);
+    try {
+      const j = await error.context.json();
+      if (j && j.error) msg = j.error;
+    } catch (_) { /* 取れなければ error.message のまま */ }
+    showAiError(msg);
     return;
   }
   if (data && data.error) {
-    $("pur-status").textContent = "読み取りに失敗しました：" + data.error + "　手入力で登録できます。";
+    showAiError(data.error);
+    return;
+  }
+  // 価格変更のお知らせだった場合は、価格変更フォームへ切り替える
+  if (data.doc_type === "price_change") {
+    const path = purPhotoPath;
+    closePurchase();
+    openPcForm("価格変更のお知らせとして読み取りました。内容を確認して、違ったら直してから登録してください。");
+    purPhotoPath = path;
+    const pcPrev = $("pc-photo-preview");
+    pcPrev.src = URL.createObjectURL(file);
+    pcPrev.style.display = "";
+    if (data.supplier) $("pc-supplier").value = data.supplier;
+    if (data.notice_date) $("pc-notice-date").value = data.notice_date;
+    $("pc-items").innerHTML = "";
+    const pcRows = Array.isArray(data.items) ? data.items : [];
+    if (pcRows.length) pcRows.forEach((r) => addPcRow(r));
+    else addPcRow();
     return;
   }
   $("pur-status").textContent = "読み取りました。内容を確認して、違ったら直してから登録してください。";
@@ -553,6 +598,215 @@ async function deletePurchase(p) {
   renderPurchases();
 }
 
+// ---------- 価格変更 ----------
+async function loadPriceChanges() {
+  const { data, error } = await sb.from("price_changes")
+    .select("*")
+    .order("effective_date", { ascending: true })
+    .order("created_at", { ascending: true });
+  if (error) { toast("価格変更の読み込みに失敗しました：" + error.message); priceChanges = []; return; }
+  priceChanges = data || [];
+}
+
+// 適用日までの日数（負＝過ぎている）
+const daysUntil = (dateStr) => {
+  const a = new Date(todayStr() + "T00:00:00");
+  const b = new Date(dateStr + "T00:00:00");
+  return Math.round((b - a) / 86400000);
+};
+const fmtDateJP = (dateStr) => {
+  if (!dateStr) return "—";
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return `${y}年${m}月${d}日`;
+};
+
+// 価格変更を品目の単価へ反映する。在庫数は変えない。
+// 単価の変更は stock_events に type=adjust・delta=0・note「価格変更」で残す。
+async function applyPriceChange(pc) {
+  if (pc.applied) return true;
+  if (!pc.item_id) { toast(`「${pc.item_name}」は品目と一致していないので反映できません`); return false; }
+  // 現在の単価（旧単価が未登録なら、ここで控えておく）
+  let cur = items.find((it) => it.id === pc.item_id);
+  let curPrice = cur ? cur.unit_price : null;
+  let curQty = cur ? num(cur.stock_qty) : 0;
+  if (!cur) {
+    const { data } = await sb.from("inventory_items")
+      .select("unit_price, stock_qty").eq("id", pc.item_id).single();
+    if (!data) { toast(`「${pc.item_name}」の品目が見つかりません`); return false; }
+    curPrice = data.unit_price;
+    curQty = num(data.stock_qty);
+  }
+  const oldPrice = (pc.old_unit_price !== null && pc.old_unit_price !== undefined)
+    ? num(pc.old_unit_price) : curPrice;
+  const { error: uErr } = await sb.from("inventory_items")
+    .update({ unit_price: num(pc.new_unit_price) }).eq("id", pc.item_id);
+  if (uErr) { toast("単価の反映に失敗しました：" + uErr.message); return false; }
+  const { error: aErr } = await sb.from("price_changes")
+    .update({
+      applied: true,
+      applied_at: new Date().toISOString(),
+      old_unit_price: oldPrice
+    })
+    .eq("id", pc.id).eq("applied", false);
+  if (aErr) { toast("価格変更の記録に失敗しました：" + aErr.message); return false; }
+  // 履歴に残す（在庫数は変えないので delta=0、before/after は現在の在庫数）
+  const { error: eErr } = await sb.from("stock_events").insert({
+    item_id: pc.item_id, type: "adjust", delta: 0,
+    before_qty: curQty, after_qty: curQty,
+    note: `価格変更：単価 ${oldPrice === null || oldPrice === undefined ? "未設定" : fmtYen(oldPrice)} → ${fmtYen(pc.new_unit_price)}（適用日 ${pc.effective_date}）`,
+    created_by: me ? me.id : null
+  });
+  if (eErr) toast("履歴への記録に失敗しました：" + eErr.message);
+  if (cur) cur.unit_price = num(pc.new_unit_price);
+  pc.applied = true;
+  pc.applied_at = new Date().toISOString();
+  pc.old_unit_price = oldPrice;
+  return true;
+}
+
+// 適用日が来ている未適用分をまとめて反映。反映できた件数を返す。
+async function applyDuePriceChanges() {
+  const today = todayStr();
+  let count = 0;
+  for (const pc of priceChanges) {
+    if (!pc.applied && pc.item_id && pc.effective_date <= today) {
+      if (await applyPriceChange(pc)) count++;
+    }
+  }
+  return count;
+}
+
+function renderPriceChanges() {
+  const el = $("price-change-list");
+  if (!el) return;
+  if (!priceChanges.length) {
+    el.innerHTML = '<div class="empty">価格変更の登録はまだありません</div>';
+    return;
+  }
+  const pending = priceChanges.filter((p) => !p.applied);
+  const done = priceChanges.filter((p) => p.applied)
+    .sort((a, b) => String(b.applied_at || "").localeCompare(String(a.applied_at || "")));
+  const rowHtml = (pc) => {
+    const unit = pc.item_id
+      ? ((items.find((it) => it.id === pc.item_id) || {}).unit || "")
+      : "";
+    const priceLine = `${pc.old_unit_price !== null && pc.old_unit_price !== undefined ? fmtYen(pc.old_unit_price) + " → " : ""}<span class="pc-new-price">${fmtYen(pc.new_unit_price)}</span>${unit ? ` / ${esc(unit)}` : ""}`;
+    let status;
+    if (pc.applied) {
+      const ad = pc.applied_at ? new Date(pc.applied_at) : null;
+      status = `<span class="pc-chip applied">適用済み${ad ? `（${ad.getMonth() + 1}/${ad.getDate()}）` : ""}</span>`;
+    } else if (!pc.item_id) {
+      status = `<span class="pc-chip warn">品目と一致しません</span>`;
+    } else {
+      const d = daysUntil(pc.effective_date);
+      const when = d > 0 ? `あと ${d} 日` : d === 0 ? "今日から" : `${-d} 日経過`;
+      status = `<span class="pc-chip pending">${when}</span>`;
+    }
+    return `<div class="card">
+      <div class="card-top">
+        <div>
+          <div class="item-name">${esc(pc.item_name)}</div>
+          <div class="item-meta">${pc.supplier ? "仕入先: " + esc(pc.supplier) + " ・ " : ""}適用開始： ${fmtDateJP(pc.effective_date)}</div>
+        </div>
+        <div class="qty-box"><div class="pc-price">${priceLine}</div>${status}</div>
+      </div>
+      <div class="pur-card-foot">
+        ${!pc.applied && pc.item_id ? `<button class="btn-small" data-act="pc-apply" data-id="${pc.id}" type="button">今すぐ反映</button>` : ""}
+        <button class="btn-danger-inline" data-act="pc-del" data-id="${pc.id}" type="button">削除</button>
+      </div>
+    </div>`;
+  };
+  let html = "";
+  if (pending.length) html += `<div class="pc-head">適用予定（${pending.length}件）</div>` + pending.map(rowHtml).join("");
+  if (done.length) html += `<div class="pc-head">適用済み</div>` + done.map(rowHtml).join("");
+  el.innerHTML = html;
+}
+
+async function deletePriceChange(pc) {
+  if (!confirm(`価格変更「${pc.item_name}（${fmtDateJP(pc.effective_date)}から ${fmtYen(pc.new_unit_price)}）」を削除しますか？`)) return;
+  const { error } = await sb.from("price_changes").delete().eq("id", pc.id);
+  if (error) { toast("削除に失敗しました：" + error.message); return; }
+  toast("削除しました");
+  await loadPriceChanges();
+  renderPriceChanges();
+}
+
+// ----- 価格変更登録フォーム -----
+function addPcRow(data) {
+  const d = data || {};
+  const row = document.createElement("div");
+  row.className = "pur-row";
+  const matched = matchItem(d.name);
+  row.innerHTML = `
+    <input class="pc-name" type="text" placeholder="品名" value="${esc(d.name ?? "")}">
+    <div class="pur-row-nums">
+      <input class="pc-old" type="number" inputmode="decimal" step="any" min="0" placeholder="旧単価" value="${d.old_unit_price ?? ""}">
+      <input class="pc-new" type="number" inputmode="decimal" step="any" min="0" placeholder="新単価" value="${d.new_unit_price ?? ""}">
+      <button class="pr-del" type="button" title="この行を消す">×</button>
+    </div>
+    <div class="pc-date-row">
+      <label>適用開始日</label>
+      <input class="pc-date" type="date" value="${esc(d.effective_date ?? "")}">
+    </div>
+    <div class="pr-match">${matched ? `既存の品目「${esc(matched.name)}」と一致しています` : ""}</div>`;
+  row.querySelector(".pr-del").addEventListener("click", () => row.remove());
+  const refresh = () => {
+    const m = matchItem(row.querySelector(".pc-name").value);
+    row.querySelector(".pr-match").textContent =
+      m ? `既存の品目「${m.name}」と一致しています` : "";
+    row.dataset.itemId = m ? String(m.id) : "";
+  };
+  row.querySelector(".pc-name").addEventListener("input", refresh);
+  refresh();
+  $("pc-items").appendChild(row);
+}
+function openPcForm(statusText) {
+  $("pc-photo-preview").style.display = "none";
+  $("pc-status").textContent = statusText || "";
+  $("pc-supplier").value = "";
+  $("pc-notice-date").value = todayStr();
+  $("pc-items").innerHTML = "";
+  addPcRow();
+  $("pc-modal").style.display = "";
+}
+function closePc() { $("pc-modal").style.display = "none"; }
+
+async function submitPc(ev) {
+  ev.preventDefault();
+  const supplier = $("pc-supplier").value.trim() || null;
+  const rows = [];
+  let invalid = false;
+  document.querySelectorAll("#pc-items .pur-row").forEach((row) => {
+    const name = row.querySelector(".pc-name").value.trim();
+    if (!name) return;
+    const oldRaw = row.querySelector(".pc-old").value;
+    const newRaw = row.querySelector(".pc-new").value;
+    const eff = row.querySelector(".pc-date").value;
+    if (newRaw === "" || !eff) { invalid = true; return; }
+    rows.push({
+      item_id: row.dataset.itemId ? Number(row.dataset.itemId) : null,
+      item_name: name,
+      supplier,
+      old_unit_price: oldRaw === "" ? null : num(oldRaw),
+      new_unit_price: num(newRaw),
+      effective_date: eff,
+      photo_path: purPhotoPath,
+      created_by: me ? me.id : null
+    });
+  });
+  if (invalid) { toast("新単価と適用開始日は必ず入れてください"); return; }
+  if (!rows.length) { toast("品目を入れてください"); return; }
+  const { error } = await sb.from("price_changes").insert(rows);
+  if (error) { toast("価格変更の登録に失敗しました：" + error.message); return; }
+  toast("価格変更を登録しました");
+  closePc();
+  purPhotoPath = null;
+  await loadPriceChanges();
+  const appliedCount = await applyDuePriceChanges();
+  if (appliedCount > 0) toast(`適用日が来ている ${appliedCount} 件を単価に反映しました`);
+  await loadAll();
+}
+
 // ---------- イベント ----------
 document.querySelectorAll(".tabbtn").forEach((b) => {
   b.addEventListener("click", () => {
@@ -571,6 +825,23 @@ document.addEventListener("click", (e) => {
     if (p) deletePurchase(p);
     return;
   }
+  if (btn.dataset.act === "pc-del") {
+    const pc = priceChanges.find((x) => x.id === Number(btn.dataset.id));
+    if (pc) deletePriceChange(pc);
+    return;
+  }
+  if (btn.dataset.act === "pc-apply") {
+    const pc = priceChanges.find((x) => x.id === Number(btn.dataset.id));
+    if (pc) {
+      applyPriceChange(pc).then(async (ok) => {
+        if (ok) {
+          toast(`「${pc.item_name}」の単価を ${fmtYen(pc.new_unit_price)} に反映しました`);
+          await loadAll();
+        }
+      });
+    }
+    return;
+  }
   const item = items.find((it) => it.id === Number(btn.dataset.id));
   if (!item) return;
   if (btn.dataset.act === "in") openQty(item, "in");
@@ -587,6 +858,11 @@ $("purchase-form").addEventListener("submit", submitPurchase);
 $("pur-cancel").addEventListener("click", closePurchase);
 $("pur-add-row").addEventListener("click", () => addPurRow());
 $("purchase-modal").addEventListener("click", (e) => { if (e.target === $("purchase-modal")) closePurchase(); });
+$("btn-pc-manual").addEventListener("click", () => { purPhotoPath = null; openPcForm("手入力で登録します。"); });
+$("pc-form").addEventListener("submit", submitPc);
+$("pc-cancel").addEventListener("click", closePc);
+$("pc-add-row").addEventListener("click", () => addPcRow());
+$("pc-modal").addEventListener("click", (e) => { if (e.target === $("pc-modal")) closePc(); });
 $("qty-minus").addEventListener("click", () => { $("qty-input").value = Math.max(0, num($("qty-input").value) - 1); });
 $("qty-plus").addEventListener("click", () => { $("qty-input").value = num($("qty-input").value) + 1; });
 document.querySelectorAll(".quick-btn").forEach((b) =>
@@ -598,6 +874,41 @@ $("edit-cancel").addEventListener("click", closeEdit);
 $("edit-archive").addEventListener("click", archiveItem);
 $("qty-modal").addEventListener("click", (e) => { if (e.target === $("qty-modal")) closeQty(); });
 $("edit-modal").addEventListener("click", (e) => { if (e.target === $("edit-modal")) closeEdit(); });
+
+// ---------- 設定（AIキー） ----------
+// キーは DB（app_settings）に保存し、アプリからは RPC 経由でのみ触る。
+// 値そのものは取得しない（登録済みかどうかだけを確認する）。
+async function refreshAiKeyStatus() {
+  const st = $("ai-key-status");
+  st.textContent = "状態を確認しています…";
+  const { data, error } = await sb.rpc("get_ai_key_status");
+  if (error) { st.textContent = "状態を確認できませんでした：" + error.message; return; }
+  st.textContent = data
+    ? "状態：設定済み（写真読み取りが使えます）"
+    : "状態：未設定（キーを貼り付けて「キーを保存」を押してください）";
+}
+function openSettings() {
+  $("ai-key-input").value = "";
+  $("settings-modal").style.display = "";
+  refreshAiKeyStatus();
+}
+function closeSettings() {
+  $("ai-key-input").value = ""; // 閉じる時も値は画面に残さない
+  $("settings-modal").style.display = "none";
+}
+async function saveAiKey() {
+  const v = $("ai-key-input").value.trim();
+  if (!v) { toast("キーを貼り付けてください"); return; }
+  const { error } = await sb.rpc("set_ai_key", { p_value: v });
+  $("ai-key-input").value = ""; // 結果によらず、値は画面に残さない
+  if (error) { toast("キーの保存に失敗しました：" + error.message); return; }
+  toast("AIキーを保存しました");
+  refreshAiKeyStatus();
+}
+$("btn-settings").addEventListener("click", openSettings);
+$("settings-close").addEventListener("click", closeSettings);
+$("ai-key-save").addEventListener("click", saveAiKey);
+$("settings-modal").addEventListener("click", (e) => { if (e.target === $("settings-modal")) closeSettings(); });
 
 // ---------- ログイン ----------
 $("login-form").addEventListener("submit", async (ev) => {
