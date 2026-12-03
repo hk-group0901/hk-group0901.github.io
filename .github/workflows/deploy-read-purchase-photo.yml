@@ -1,0 +1,226 @@
+name: Deploy read-purchase-photo function
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Write function sources
+        run: |
+          mkdir -p supabase/functions/read-purchase-photo
+          printf 'project_id = "karamenya-staff"\n' > supabase/config.toml
+          cat > supabase/functions/read-purchase-photo/index.ts <<'EOF_RPP_TS'
+          // ============================================================
+          // 仕入れ写真（納品書・領収書）の AI 読み取り
+          // 在庫管理アプリの「仕入れ」タブから呼ばれる。
+          // 入力: { photo_path }  … Storage バケット purchase-photos 内のパス
+          // 処理: Supabase Auth の JWT を検証 → Service Role で画像を取得 →
+          //       Google Gemini API で { date, supplier, total_amount, items } を抽出
+          // 出力: 抽出 JSON をそのまま返す（保存はクライアント側が確認後に行う）
+          // 必要な Secrets:
+          //   SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY … 自動注入
+          //   GEMINI_API_KEY … Google AI Studio で発行したキー
+          // ============================================================
+          import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
+
+          const corsHeaders = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers":
+              "authorization, x-client-info, apikey, content-type",
+          };
+
+          function jsonResponse(body: unknown, status = 200): Response {
+            return new Response(JSON.stringify(body), {
+              status,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+
+          function serviceClient(): SupabaseClient {
+            return createClient(
+              Deno.env.get("SUPABASE_URL")!,
+              Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+              { auth: { persistSession: false } },
+            );
+          }
+
+          /** 呼び出し元の Supabase Auth JWT を検証する。OK ならユーザー、NG なら null。 */
+          async function verifyUser(req: Request) {
+            const auth = req.headers.get("authorization");
+            if (!auth) return null;
+            const sb = createClient(
+              Deno.env.get("SUPABASE_URL")!,
+              Deno.env.get("SUPABASE_ANON_KEY")!,
+              {
+                global: { headers: { Authorization: auth } },
+                auth: { persistSession: false },
+              },
+            );
+            const { data, error } = await sb.auth.getUser();
+            if (error || !data.user) return null;
+            return data.user;
+          }
+
+          /** ArrayBuffer → base64（大きな画像でもスタック溢れしないよう分割して変換） */
+          function toBase64(buf: ArrayBuffer): string {
+            const bytes = new Uint8Array(buf);
+            let bin = "";
+            const CHUNK = 0x8000;
+            for (let i = 0; i < bytes.length; i += CHUNK) {
+              bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+            }
+            return btoa(bin);
+          }
+
+          function mimeFromPath(path: string, fallback?: string): string {
+            const ext = path.split(".").pop()?.toLowerCase();
+            if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+            if (ext === "png") return "image/png";
+            if (ext === "webp") return "image/webp";
+            if (ext === "heic") return "image/heic";
+            if (ext === "heif") return "image/heif";
+            return fallback || "image/jpeg";
+          }
+
+          const EXTRACT_PROMPT = `あなたは日本の飲食店の経理補助です。添付された画像は、納品書・領収書・請求書のいずれかです。画像から次の情報を正確に読み取ってください。
+
+          - date: 伝票の日付（納品日・発行日・領収日）。YYYY-MM-DD 形式。西暦で書かれていればそのまま、和暦なら西暦に変換する。
+          - supplier: 発行元の会社名・店名（仕入先）。「株式会社」「有限会社」などの法人格も含めて、印字されている通りに書く。
+          - total_amount: 合計金額（円・数値のみ）。税込合計があればそれを優先する。税込が無ければ税抜合計＋消費税の合計を使う。
+          - items: 明細行の一覧。各行について name（品名・印字通り）、qty（数量・数値）、unit_price（単価・円）、amount（その行の金額・円）。
+
+          ルール:
+          - 読み取れない項目は推測せず null にする。金額・数量は数値型で返す（カンマや「円」は含めない）。
+          - 値引き・値増し行、送料、消費税だけの行は items に入れない（合計には反映済みとして扱う）。
+          - 小計・合計の行は items に入れない。
+          - 明細が読み取れない場合は items を空配列にする。`;
+
+          const RESPONSE_SCHEMA = {
+            type: "OBJECT",
+            properties: {
+              date: { type: "STRING", nullable: true },
+              supplier: { type: "STRING", nullable: true },
+              total_amount: { type: "NUMBER", nullable: true },
+              items: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    name: { type: "STRING" },
+                    qty: { type: "NUMBER", nullable: true },
+                    unit_price: { type: "NUMBER", nullable: true },
+                    amount: { type: "NUMBER", nullable: true },
+                  },
+                  required: ["name"],
+                },
+              },
+            },
+            required: ["items"],
+          };
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (req.method !== "POST") return jsonResponse({ error: "POST only" }, 405);
+
+            try {
+              const user = await verifyUser(req);
+              if (!user) return jsonResponse({ error: "unauthorized: valid login required" }, 401);
+
+              const body = await req.json().catch(() => ({}));
+              const photoPath = body.photo_path;
+              if (!photoPath || typeof photoPath !== "string") {
+                return jsonResponse({ error: "photo_path required" }, 400);
+              }
+
+              const geminiKey = Deno.env.get("GEMINI_API_KEY");
+              if (!geminiKey) {
+                return jsonResponse({ error: "GEMINI_API_KEY is not configured on the server" }, 500);
+              }
+
+              // Storage から画像を取得（Service Role）
+              const sb = serviceClient();
+              const { data: blob, error: dlErr } = await sb.storage
+                .from("purchase-photos")
+                .download(photoPath);
+              if (dlErr || !blob) {
+                return jsonResponse(
+                  { error: `photo download failed: ${dlErr?.message ?? "not found"}` },
+                  500,
+                );
+              }
+              const buf = await blob.arrayBuffer();
+              const base64 = toBase64(buf);
+              const mimeType = mimeFromPath(photoPath, blob.type || undefined);
+
+              // Gemini へ送信
+              const model = Deno.env.get("GEMINI_MODEL") ?? "gemini-2.5-flash";
+              const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": geminiKey,
+                  },
+                  body: JSON.stringify({
+                    contents: [{
+                      parts: [
+                        { text: EXTRACT_PROMPT },
+                        { inline_data: { mime_type: mimeType, data: base64 } },
+                      ],
+                    }],
+                    generationConfig: {
+                      responseMimeType: "application/json",
+                      responseSchema: RESPONSE_SCHEMA,
+                      temperature: 0,
+                    },
+                  }),
+                },
+              );
+              if (!res.ok) {
+                const detail = await res.text();
+                return jsonResponse(
+                  { error: `Gemini API error (${res.status}): ${detail.slice(0, 500)}` },
+                  500,
+                );
+              }
+              const gemini = await res.json();
+              const text = gemini?.candidates?.[0]?.content?.parts
+                ?.map((p: { text?: string }) => p.text ?? "")
+                .join("");
+              if (!text) {
+                return jsonResponse({ error: "Gemini returned no text", raw: gemini }, 500);
+              }
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(text);
+              } catch {
+                return jsonResponse({ error: "Gemini response was not valid JSON", raw: text }, 500);
+              }
+              return jsonResponse(parsed);
+            } catch (e) {
+              return jsonResponse({ error: `unexpected error: ${String(e)}` }, 500);
+            }
+          });
+          EOF_RPP_TS
+      - name: Link project and set GEMINI_API_KEY secret
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "ERROR: GitHub Secret GEMINI_API_KEY is not set. Add it in repo Settings > Secrets and variables > Actions, then re-run."
+            exit 1
+          fi
+          supabase link --project-ref wdbkdwhtocbdaufxufqs
+          supabase secrets set GEMINI_API_KEY="$GEMINI_API_KEY"
+          echo SECRET_SET
+      - name: Deploy function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase functions deploy read-purchase-photo --yes
+          echo DEPLOY_READ_PURCHASE_PHOTO_DONE
