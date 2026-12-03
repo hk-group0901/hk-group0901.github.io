@@ -34,13 +34,6 @@ button { font-family: var(--font); cursor: pointer; }
 input, select { font-family: var(--font); }
 .hint { color: var(--ink-sub); font-size: .95rem; }
 
-/* ---------- ログイン ---------- */
-.view { display: none; }
-.view.active { display: block; }
-.login-wrap { max-width: 420px; margin: 0 auto; padding: 48px 22px 32px; }
-.login-wrap img { box-shadow: 0 0 0 3px var(--brand), var(--shadow); }
-.login-title { font-size: 1.8rem; font-weight: 800; margin-top: 16px; }
-.login-sub { color: var(--ink-sub); margin-top: 6px; }
 .field { margin-bottom: 16px; }
 .field label { display: block; font-size: .95rem; color: var(--ink-sub); margin-bottom: 6px; }
 .field input, .field select {
@@ -81,7 +74,6 @@ input, select { font-family: var(--font); }
   border: 1px solid var(--line); border-radius: 10px;
 }
 .btn-small svg { width: 15px; height: 15px; vertical-align: -2px; margin-right: 3px; }
-.header-right .btn-small + .btn-small { margin-left: 6px; }
 
 /* ---------- ヘッダー ---------- */
 .app-header {
@@ -92,8 +84,6 @@ input, select { font-family: var(--font); }
 }
 .shop-name { font-size: .82rem; color: var(--ink-sub); letter-spacing: .06em; }
 .app-name { font-size: 1.35rem; font-weight: 800; line-height: 1.2; }
-.header-right { text-align: right; }
-.user-mail { font-size: .72rem; color: var(--ink-sub); margin-bottom: 4px; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
 .tab { display: none; }

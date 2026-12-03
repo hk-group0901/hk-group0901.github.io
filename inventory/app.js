@@ -1,6 +1,6 @@
 /* ============================================================
 辛麺屋 物語 在庫管理アプリ
-- ログイン（Supabase Auth、スタッフアプリと同じアカウント）
+- ログインなしで即起動（通信は Supabase の anon キーで行う）
 - 在庫 / 発注 / 棚卸し / 履歴 / 仕入れ の5タブ
 - 仕入れは写真（納品書・領収書）を Edge Function 経由で AI 読み取りして登録
 - 価格変更のお知らせの写真も同じ入口で読み取り、適用開始日に単価へ自動反映
@@ -16,7 +16,6 @@ const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY)
 const CAT_ORDER = ["食材", "飲料・酒類", "消耗品", "その他"];
 const TYPE_LABEL = { in: "入庫", out: "使用", stocktake: "棚卸し", adjust: "調整" };
 
-let me = null;        // ログインユーザー
 let items = [];       // inventory_items（active のみ）
 let events = [];      // stock_events（新しい順）
 let qtyTarget = null; // 数量モーダルの対象 {item, type}
@@ -95,7 +94,7 @@ async function applyStockChange(item, type, afterQty, note) {
   const { error: eErr } = await sb.from("stock_events").insert({
     item_id: item.id, type, delta: after - before,
     before_qty: before, after_qty: after,
-    note: note || null, created_by: me ? me.id : null
+    note: note || null, created_by: null
   });
   if (eErr) { toast("記録に失敗しました：" + eErr.message); return false; }
   const { error: uErr } = await sb.from("inventory_items")
@@ -460,13 +459,13 @@ function openPurchaseForm(statusText) {
 }
 function closePurchase() { $("purchase-modal").style.display = "none"; purPhotoPath = null; }
 
-// 読み取り失敗時の表示。AIキー未設定なら設定画面へ誘導する。
+// 読み取り失敗時の表示。AIキー未設定なら管理者への連絡を案内する。
 function showAiError(rawMsg) {
   const msg = String(rawMsg || "");
   if (msg.includes("AIキーが未設定")) {
     $("pur-status").textContent =
-      "AIキーが未設定です。右上の「設定」ボタンからAIキーを登録してください（手入力での登録もできます）。";
-    toast("AIキーが未設定です。右上の「設定」から登録してください");
+      "AIキーが未設定です。管理者に連絡してください（手入力での登録もできます）。";
+    toast("AIキーが未設定です。管理者に連絡してください");
   } else {
     $("pur-status").textContent = "読み取りに失敗しました：" + msg + "　手入力で登録できます。";
   }
@@ -477,7 +476,7 @@ async function handlePhotoFile(file) {
   if (!file) return;
   openPurchaseForm("写真をアップロードしています…");
   const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-  const path = `${me.id}/${Date.now()}.${ext}`;
+  const path = `app/${Date.now()}.${ext}`;
   const { error: upErr } = await sb.storage.from("purchase-photos")
     .upload(path, file, { contentType: file.type || "image/jpeg" });
   if (upErr) {
@@ -565,7 +564,7 @@ async function submitPurchase(ev) {
     total_amount: total,
     note: $("pur-note").value.trim() || null,
     photo_path: purPhotoPath,
-    created_by: me ? me.id : null
+    created_by: null
   }).select().single();
   if (error) { toast("仕入れの登録に失敗しました：" + error.message); return; }
   if (lines.length) {
@@ -654,7 +653,7 @@ async function applyPriceChange(pc) {
     item_id: pc.item_id, type: "adjust", delta: 0,
     before_qty: curQty, after_qty: curQty,
     note: `価格変更：単価 ${oldPrice === null || oldPrice === undefined ? "未設定" : fmtYen(oldPrice)} → ${fmtYen(pc.new_unit_price)}（適用日 ${pc.effective_date}）`,
-    created_by: me ? me.id : null
+    created_by: null
   });
   if (eErr) toast("履歴への記録に失敗しました：" + eErr.message);
   if (cur) cur.unit_price = num(pc.new_unit_price);
@@ -791,7 +790,7 @@ async function submitPc(ev) {
       new_unit_price: num(newRaw),
       effective_date: eff,
       photo_path: purPhotoPath,
-      created_by: me ? me.id : null
+      created_by: null
     });
   });
   if (invalid) { toast("新単価と適用開始日は必ず入れてください"); return; }
@@ -875,66 +874,6 @@ $("edit-archive").addEventListener("click", archiveItem);
 $("qty-modal").addEventListener("click", (e) => { if (e.target === $("qty-modal")) closeQty(); });
 $("edit-modal").addEventListener("click", (e) => { if (e.target === $("edit-modal")) closeEdit(); });
 
-// ---------- 設定（AIキー） ----------
-// キーは DB（app_settings）に保存し、アプリからは RPC 経由でのみ触る。
-// 値そのものは取得しない（登録済みかどうかだけを確認する）。
-async function refreshAiKeyStatus() {
-  const st = $("ai-key-status");
-  st.textContent = "状態を確認しています…";
-  const { data, error } = await sb.rpc("get_ai_key_status");
-  if (error) { st.textContent = "状態を確認できませんでした：" + error.message; return; }
-  st.textContent = data
-    ? "状態：設定済み（写真読み取りが使えます）"
-    : "状態：未設定（キーを貼り付けて「キーを保存」を押してください）";
-}
-function openSettings() {
-  $("ai-key-input").value = "";
-  $("settings-modal").style.display = "";
-  refreshAiKeyStatus();
-}
-function closeSettings() {
-  $("ai-key-input").value = ""; // 閉じる時も値は画面に残さない
-  $("settings-modal").style.display = "none";
-}
-async function saveAiKey() {
-  const v = $("ai-key-input").value.trim();
-  if (!v) { toast("キーを貼り付けてください"); return; }
-  const { error } = await sb.rpc("set_ai_key", { p_value: v });
-  $("ai-key-input").value = ""; // 結果によらず、値は画面に残さない
-  if (error) { toast("キーの保存に失敗しました：" + error.message); return; }
-  toast("AIキーを保存しました");
-  refreshAiKeyStatus();
-}
-$("btn-settings").addEventListener("click", openSettings);
-$("settings-close").addEventListener("click", closeSettings);
-$("ai-key-save").addEventListener("click", saveAiKey);
-$("settings-modal").addEventListener("click", (e) => { if (e.target === $("settings-modal")) closeSettings(); });
-
-// ---------- ログイン ----------
-$("login-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const email = $("login-email").value.trim();
-  const password = $("login-password").value;
-  const { data, error } = await sb.auth.signInWithPassword({ email, password });
-  if (error) { toast("ログインできませんでした：" + error.message); return; }
-  me = data.user;
-  await enterApp();
-});
-$("btn-logout").addEventListener("click", async () => {
-  await sb.auth.signOut();
-  location.reload();
-});
-async function enterApp() {
-  $("user-mail").textContent = me.email || "";
-  $("view-login").classList.remove("active");
-  $("app-shell").style.display = "";
-  await loadAll();
-}
-(async function init() {
-  const { data } = await sb.auth.getSession();
-  if (data.session) {
-    me = data.session.user;
-    await enterApp();
-  }
-})();
+// ---------- 起動（ログインなしで即表示） ----------
+loadAll().catch((e) => console.error(e));
 })();

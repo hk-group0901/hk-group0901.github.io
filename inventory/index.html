@@ -17,42 +17,12 @@
 </head>
 <body>
 
-<!-- ============ ログイン ============ -->
-<section id="view-login" class="view active">
-  <div class="login-wrap">
-    <div style="text-align:center">
-      <img src="icons/icon-192.png" alt="" width="92" height="92" style="border-radius:24px">
-      <div class="login-title">辛麺屋 在庫管理</div>
-      <div class="login-sub">スタッフアプリと同じ<br>メールアドレスとパスワードでログイン</div>
-    </div>
-    <form id="login-form" style="margin-top:20px">
-      <div class="field">
-        <label for="login-email">メールアドレス</label>
-        <input id="login-email" type="email" autocomplete="username" placeholder="you@karamenya-staff.app">
-      </div>
-      <div class="field">
-        <label for="login-password">パスワード</label>
-        <input id="login-password" type="password" autocomplete="current-password" placeholder="パスワード">
-      </div>
-      <button class="btn-primary" type="submit">ログインする</button>
-      <p class="hint" style="text-align:center;margin-top:12px">
-        パスワードを忘れたら、神坂さんか柳村さんに聞いてね。
-      </p>
-    </form>
-  </div>
-</section>
-
-<!-- ============ アプリ本体 ============ -->
-<div id="app-shell" style="display:none">
+<!-- ============ アプリ本体（ログインなしで即起動） ============ -->
+<div id="app-shell">
   <header class="app-header">
     <div>
       <div class="shop-name">辛麺屋 物語</div>
       <div class="app-name">在庫管理</div>
-    </div>
-    <div class="header-right">
-      <div class="user-mail" id="user-mail"></div>
-      <button class="btn-small" id="btn-settings" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>設定</button>
-      <button class="btn-small" id="btn-logout" type="button">ログアウト</button>
     </div>
   </header>
 
@@ -262,23 +232,6 @@
         <button class="btn-primary" id="pc-save" type="submit">登録する</button>
       </div>
     </form>
-  </div>
-</div>
-
-<!-- ============ 設定モーダル ============ -->
-<div id="settings-modal" class="modal" style="display:none">
-  <div class="modal-card">
-    <div class="modal-title">設定</div>
-    <div class="field" style="margin-top:16px">
-      <label for="ai-key-input">AIキー（写真読み取り用）</label>
-      <p class="hint" id="ai-key-status" style="margin-bottom:8px">状態を確認しています…</p>
-      <input id="ai-key-input" type="password" autocomplete="off" placeholder="Google AI Studio で発行したキーを貼り付け">
-      <p class="hint" style="margin-top:8px">キーはこのアプリのデータベースに保存され、写真の読み取りにだけ使います。保存すると入力欄は空になります（キーの内容は画面に表示されません）。</p>
-    </div>
-    <div class="modal-actions">
-      <button class="btn-ghost" id="settings-close" type="button">閉じる</button>
-      <button class="btn-primary" id="ai-key-save" type="button">キーを保存</button>
-    </div>
   </div>
 </div>
 
