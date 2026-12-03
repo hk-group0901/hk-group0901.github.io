@@ -902,6 +902,18 @@ function isCheckInOnly(staffId) {
 const s = STAFF.find((x) => x.id === staffId) || (ME && ME.id === staffId? ME: null);
 return!!s && (s.pay_type === "salary" || (s.cross_allowance || 0) > 0);
 }
+// 出勤タップのみ社員の表示カットオフ（2026-12-04追加）。
+// 彼らは退勤を押さないため、出勤中表示が深夜まで残り続けてしまう。
+// 22:00〜翌5:00（営業日の深夜帯）は、打刻ボード系の表示（出勤中一覧・
+// 勤務中カウント・名前カード）から外す。あくまで表示だけの制御で、
+// 打刻レコードや打刻操作（getOrCreateFor 等）には一切触らない
+// （レコードは給与の出勤日数カウントに使うため）。
+// 判定は端末のローカル時刻（日本時間前提、bizDay と同じ流儀）。
+function checkInOnlyCutoffActive(now = new Date()) {
+const h = now.getHours();
+return h >= 22 || h < 5;
+}
+const hideCheckInOnly = (staffId) => checkInOnlyCutoffActive() && isCheckInOnly(staffId);
 let staleOpenIds = new Set(); // 前日以前の未退勤レコードの id（日付ラベル表示用）
 const staleLabel = (r) => staleOpenIds.has(r.id)? `（${r.date.slice(5).replace("-", "/")}〜）`: "";
 async function renderClock() {
@@ -919,7 +931,8 @@ stale.forEach((s) => { if (!records.some((r) => r.id === s.id)) records.push(s);
 // カード群は出さず、時計・出勤中パネル・打刻ボードを出す）。
 if (IS_ADMIN()) { await renderAdminHome(records); return;}
 // 出勤中のみんな（共通表示）。社員も出勤タップした人は出勤中として出す。
-const working = records.filter((r) => currentStatus(r) === "working" || currentStatus(r) === "break");
+// ただし22:00〜翌5:00は出勤タップのみ社員を出勤中一覧から外す（表示のみ）。
+const working = records.filter((r) => (currentStatus(r) === "working" || currentStatus(r) === "break") &&!hideCheckInOnly(r.staff_id));
 $("now-working").innerHTML = working
 .map((r) => `<span class="working-chip${currentStatus(r) === "break"? " break": ""}">${esc(staffName(r.staff_id))}${staleLabel(r)}${currentStatus(r) === "break"? "（休憩中）": ""}</span>`)
 .join("");
@@ -1004,7 +1017,8 @@ grid.innerHTML = "";
 const stateLabel = { off: "未出勤", working: "出勤中", break: "休憩中", done: "退勤ずみ"};
 // 代表（admin）は打刻不要のため名前一覧に出さない。社員（月給制）は
 // 出勤タップのみ使うため一覧に出す（2026-11-28変更）。
-STAFF.filter((s) => s.role !== "admin").forEach((s) => {
+// 22:00〜翌5:00は出勤タップのみ社員のカード自体を出さない（表示のみ）。
+STAFF.filter((s) => s.role !== "admin" &&!hideCheckInOnly(s.id)).forEach((s) => {
 const rec = records.find((a) => a.staff_id === s.id);
 const st = currentStatus(rec);
 const btn = document.createElement("button");
@@ -1013,6 +1027,8 @@ btn.innerHTML = `<span class="k-name">${esc(s.name)}</span><span class="k-state"
 btn.addEventListener("click", () => { kioskTargetId = s.id; renderClock();});
 grid.appendChild(btn);
 });
+// カットオフで非表示になった人が選択中なら選択を解除する
+if (kioskTargetId && hideCheckInOnly(kioskTargetId)) kioskTargetId = null;
 const target = STAFF.find((s) => s.id === kioskTargetId);
 const rec = records.find((a) => a.staff_id === kioskTargetId);
 const st = currentStatus(rec);
@@ -1144,7 +1160,8 @@ const bday = bizDay(now);
 const today = fmtDate(bday);
 const shifts = await DB.listShifts(bday.getFullYear(), bday.getMonth());
 const todayShifts = shifts.filter((s) => s.date === today);
-const working = records.filter((r) => currentStatus(r) === "working" || currentStatus(r) === "break");
+// 22:00〜翌5:00は出勤タップのみ社員を勤務中カウント・出勤中一覧から外す（表示のみ）。
+const working = records.filter((r) => (currentStatus(r) === "working" || currentStatus(r) === "break") &&!hideCheckInOnly(r.staff_id));
 $("ah-summary").innerHTML =
 `勤務中 <b>${working.length}名</b> / 本日のシフト ${todayShifts.length}件`;
 $("ah-working-count").textContent = `${working.length}名`;
@@ -1187,7 +1204,8 @@ grid.innerHTML = "";
 const stateLabel = { off: "まだ出勤していません", working: "出勤中", break: "休憩中", done: "退勤ずみ"};
 // 社員（月給制）も出勤タップのみ使うため名前一覧に出す（kiosk と同じ）。
 // 代表（admin）は打刻不要のため出さない。
-STAFF.filter((s) => s.role!== "admin").forEach((s) => {
+// 22:00〜翌5:00は出勤タップのみ社員のカード自体を出さない（表示のみ）。
+STAFF.filter((s) => s.role!== "admin" &&!hideCheckInOnly(s.id)).forEach((s) => {
 const rec = records.find((a) => a.staff_id === s.id);
 const st = currentStatus(rec);
 const btn = document.createElement("button");
@@ -1196,6 +1214,8 @@ btn.innerHTML = `<span class="k-name">${esc(s.name)}</span><span class="k-state"
 btn.addEventListener("click", () => { adminTargetId = s.id; renderClock();});
 grid.appendChild(btn);
 });
+// カットオフで非表示になった人が選択中なら選択を解除する
+if (adminTargetId && hideCheckInOnly(adminTargetId)) adminTargetId = null;
 const target = STAFF.find((s) => s.id === adminTargetId);
 const rec = records.find((a) => a.staff_id === adminTargetId);
 const st = currentStatus(rec);
