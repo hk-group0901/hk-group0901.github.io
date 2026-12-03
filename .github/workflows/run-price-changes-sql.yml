@@ -1,0 +1,83 @@
+name: Run price-changes SQL (price_changes table)
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write SQL file
+        run: |
+          cat > price-changes-schema.sql <<'EOF_PC_SQL'
+          -- ============================================================
+          -- 辛麺屋 物語 在庫管理アプリ：価格変更のお知らせ まわりの追加
+          -- 対象：Supabase プロジェクト karamenya-staff (wdbkdwhtocbdaufxufqs)
+          -- 実行：GitHub Actions ワークフロー run-price-changes-sql.yml（Management API）
+          --       または Supabase SQL Editor。冪等（何度実行しても同じ結果）。
+          -- 内容：
+          --   - price_changes テーブル（価格変更のお知らせを写真で読み取って登録。
+          --     適用開始日が来たらアプリが inventory_items.unit_price へ反映し、
+          --     applied / applied_at を記録する）
+          --   - RLS・GRANT は authenticated のみ可、anon 不可（既存テーブルと同じ方針）
+          --   - 写真は仕入れと同じ Storage バケット purchase-photos に保存する
+          -- ============================================================
+
+          -- ---------- 価格変更テーブル ----------
+          create table if not exists public.price_changes (
+            id bigint generated always as identity primary key,
+            item_id bigint references public.inventory_items(id) on delete set null,
+            item_name text not null,
+            supplier text,
+            old_unit_price numeric,
+            new_unit_price numeric not null,
+            effective_date date not null,
+            photo_path text,
+            applied boolean not null default false,
+            applied_at timestamptz,
+            created_by uuid,
+            created_at timestamptz not null default now()
+          );
+
+          -- 適用待ちを適用日順に拾うための索引
+          create index if not exists price_changes_pending_idx
+            on public.price_changes (applied, effective_date);
+          create index if not exists price_changes_item_idx
+            on public.price_changes (item_id);
+
+          -- ---------- RLS ----------
+          -- ログイン済み（authenticated）は全操作可。anon は不可。
+          alter table public.price_changes enable row level security;
+
+          drop policy if exists price_changes_auth_all on public.price_changes;
+          create policy price_changes_auth_all on public.price_changes
+            for all to authenticated using (true) with check (true);
+
+          -- ---------- 権限（GRANT が無いと RLS 以前に弾かれる） ----------
+          grant select, insert, update, delete on public.price_changes to authenticated;
+          grant usage, select on all sequences in schema public to authenticated;
+          revoke all on public.price_changes from anon;
+          EOF_PC_SQL
+      - name: Run SQL via Management API
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+          sql = open("price-changes-schema.sql", encoding="utf-8").read()
+          print("SQL result:", run_query(sql)[:500])
+          verify = run_query(
+              "select (select count(*) from information_schema.tables "
+              "  where table_schema='public' and table_name='price_changes') as pc_table, "
+              "(select count(*) from public.price_changes) as pc_rows;")
+          print("Verify:", verify)
+          print("PRICE_CHANGES_SQL_DONE")
+          PYEOF
