@@ -298,6 +298,12 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
 }
 .pr-match { font-size: .82rem; color: var(--green); margin-top: 6px; font-weight: 700; }
 .pr-apply { display: block; font-size: .88rem; color: var(--ink-sub); margin-top: 6px; }
+.pr-reg-fields { display: flex; gap: 6px; margin-top: 6px; }
+.pr-reg-fields input, .pr-reg-fields select {
+  flex: 1; min-width: 0; padding: 9px 6px; font-size: .92rem;
+  background: var(--bg); color: var(--ink);
+  border: 2px solid var(--line); border-radius: 10px;
+}
 
 /* ---------- 価格変更 ---------- */
 .pc-head {

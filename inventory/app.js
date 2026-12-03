@@ -3,6 +3,10 @@
 - ログインなしで即起動（通信は Supabase の anon キーで行う）
 - 在庫 / 発注 / 棚卸し / 履歴 / 仕入れ の5タブ
 - 仕入れは写真（納品書・領収書）を Edge Function 経由で AI 読み取りして登録
+- 仕入れ登録時、品目に紐づいた明細行は在庫へ自動加算（行ごとに「在庫に足す」ON/OFF 可）
+  仕入れを削除すると、加算した分は在庫から差し戻される（0未満にはならない）
+- 品目マスタに無い明細行は「品目として登録する」（デフォルトON）で品目を自動作成して紐付け、
+  そのまま納品数量が初期在庫として加算される。同名の品目があれば作らず既存に紐付ける
 - 価格変更のお知らせの写真も同じ入口で読み取り、適用開始日に単価へ自動反映
 - 在庫数の変更は必ず stock_events への記録とセットで行う
   （in=入庫 / out=使用 / stocktake=棚卸し / adjust=直接設定）
@@ -426,21 +430,55 @@ function addPurRow(data) {
     <div class="pr-match">${matched ? `既存の品目「${esc(matched.name)}」と一致しています` : ""}</div>
     <label class="pr-apply" style="display:none">
       <input type="checkbox" class="pr-apply-check"> この単価を品目「<span class="pr-apply-name"></span>」に反映する
-    </label>`;
+    </label>
+    <label class="pr-apply pr-stock" style="display:none">
+      <input type="checkbox" class="pr-stock-check" checked> この数量を<span class="pr-stock-name"></span>の在庫に足す
+    </label>
+    <div class="pr-register" style="display:none">
+      <label class="pr-apply">
+        <input type="checkbox" class="pr-reg-check" checked> 品目として登録する（次回から自動で紐づきます）
+      </label>
+      <div class="pr-reg-fields">
+        <input class="pr-reg-unit" type="text" placeholder="単位" value="個">
+        <select class="pr-reg-cat">
+          ${CAT_ORDER.map((c) => `<option value="${esc(c)}"${c === "その他" ? " selected" : ""}>${esc(c)}</option>`).join("")}
+        </select>
+      </div>
+    </div>`;
   row.querySelector(".pr-del").addEventListener("click", () => row.remove());
   const refresh = () => {
     const m = matchItem(row.querySelector(".pr-name").value);
     row.querySelector(".pr-match").textContent =
       m ? `既存の品目「${m.name}」と一致しています` : "";
-    const apply = row.querySelector(".pr-apply");
+    const apply = row.querySelector(".pr-apply-check").closest("label");
+    const stock = row.querySelector(".pr-stock");
+    const stockCheck = row.querySelector(".pr-stock-check");
+    const register = row.querySelector(".pr-register");
+    const regCheck = row.querySelector(".pr-reg-check");
     if (m) {
       apply.style.display = "";
       row.querySelector(".pr-apply-name").textContent = m.name;
+      stock.style.display = "";
+      row.querySelector(".pr-stock-name").textContent = `品目「${m.name}」`;
+      register.style.display = "none";
+      // 未一致→一致に変わった時だけデフォルトONにする
+      // （一致したままの再入力では、スタッフが外したチェックを戻さない）
+      if (!row.dataset.itemId) stockCheck.checked = true;
     } else {
       apply.style.display = "none";
+      register.style.display = "";
+      // 未登録の行は「品目として登録する」がONのときだけ在庫加算を選べる
+      stock.style.display = regCheck.checked ? "" : "none";
+      row.querySelector(".pr-stock-name").textContent = "新しい品目";
     }
     row.dataset.itemId = m ? String(m.id) : "";
   };
+  // 「品目として登録する」を外したら、在庫加算のチェックも隠す
+  row.querySelector(".pr-reg-check").addEventListener("change", (e) => {
+    if (!row.dataset.itemId) {
+      row.querySelector(".pr-stock").style.display = e.target.checked ? "" : "none";
+    }
+  });
   row.querySelector(".pr-name").addEventListener("input", refresh);
   refresh();
   $("pur-items").appendChild(row);
@@ -552,12 +590,46 @@ async function submitPurchase(ev) {
       unit_price: pr === "" ? null : num(pr),
       amount: am === "" ? null : num(am),
       item_id: row.dataset.itemId ? Number(row.dataset.itemId) : null,
-      applyPrice: row.querySelector(".pr-apply-check").checked
+      applyPrice: row.querySelector(".pr-apply-check").checked,
+      addStock: row.querySelector(".pr-stock-check").checked,
+      registerItem: row.querySelector(".pr-reg-check").checked,
+      newUnit: row.querySelector(".pr-reg-unit").value.trim(),
+      newCategory: row.querySelector(".pr-reg-cat").value
     });
   });
   const total = totalRaw === ""
     ? lines.reduce((s, l) => s + num(l.amount), 0)
     : num(totalRaw);
+  // 未登録品目の自動登録：チェックされた未登録行は品目マスタに新規作成し、
+  // その id を明細に紐付ける。同名の品目が既にあれば作らず既存に紐付ける（二重登録防止）。
+  for (const l of lines) {
+    if (l.item_id || !l.registerItem) continue;
+    let found = items.find((it) => it.name === l.name) || null;
+    if (!found) {
+      const { data } = await sb.from("inventory_items")
+        .select("*").eq("active", true).eq("name", l.name).limit(1);
+      if (data && data.length) found = data[0];
+    }
+    if (found) {
+      l.item_id = found.id;
+      if (!items.some((it) => it.id === found.id)) items.push(found);
+      continue;
+    }
+    const maxSort = items.reduce((mx, it) => Math.max(mx, it.sort_order || 0), 0);
+    const { data: created, error: cErr } = await sb.from("inventory_items").insert({
+      name: l.name,
+      category: CAT_ORDER.includes(l.newCategory) ? l.newCategory : "その他",
+      unit: l.newUnit || "個",
+      supplier,
+      reorder_point: null,
+      unit_price: null,
+      stock_qty: 0,
+      sort_order: maxSort + 1
+    }).select().single();
+    if (cErr) { toast(`「${l.name}」の品目登録に失敗しました：` + cErr.message); continue; }
+    items.push(created);
+    l.item_id = created.id;
+  }
   const { data: pur, error } = await sb.from("purchases").insert({
     purchase_date: date,
     supplier,
@@ -567,10 +639,12 @@ async function submitPurchase(ev) {
     created_by: null
   }).select().single();
   if (error) { toast("仕入れの登録に失敗しました：" + error.message); return; }
+  let addedCount = 0;
   if (lines.length) {
     const { error: liErr } = await sb.from("purchase_items").insert(lines.map((l) => ({
       purchase_id: pur.id, name: l.name, qty: l.qty,
-      unit_price: l.unit_price, amount: l.amount, item_id: l.item_id
+      unit_price: l.unit_price, amount: l.amount, item_id: l.item_id,
+      stock_added: !!(l.addStock && l.item_id && l.qty !== null && l.qty > 0)
     })));
     if (liErr) { toast("明細の登録に失敗しました：" + liErr.message); return; }
     // 単価の反映（チェックされた行だけ。自動では上書きしない）
@@ -581,20 +655,50 @@ async function submitPurchase(ev) {
         if (pErr) toast("単価の反映に失敗しました：" + pErr.message);
       }
     }
+    // 在庫への自動加算（「在庫に足す」ONで品目に紐づき、数量がある行だけ）
+    const stockNote = supplier ? `仕入れ（${supplier}）` : "仕入れ";
+    for (const l of lines) {
+      if (!l.addStock || !l.item_id || l.qty === null || !(l.qty > 0)) continue;
+      const item = items.find((it) => it.id === l.item_id);
+      if (!item) continue;
+      const ok = await applyStockChange(item, "in", num(item.stock_qty) + l.qty, stockNote);
+      if (ok) addedCount++;
+    }
   }
-  toast("仕入れを登録しました");
+  toast(addedCount ? `仕入れを登録しました（${addedCount}件を在庫に加算しました）` : "仕入れを登録しました");
   closePurchase();
   purMonth = date.slice(0, 7);
   await loadAll();
 }
 
 async function deletePurchase(p) {
-  if (!confirm(`「${p.supplier || "仕入れ"} ${fmtYen(p.total_amount)}」を削除しますか？`)) return;
+  if (!confirm(`「${p.supplier || "仕入れ"} ${fmtYen(p.total_amount)}」を削除しますか？\nこの仕入れで加算した在庫も差し戻されます。`)) return;
+  // 明細は purchases を消すと cascade で一緒に消えるので、消す前に読んでおく
+  let lines = p.purchase_items || [];
+  const { data: freshLines, error: liErr } = await sb.from("purchase_items")
+    .select("*").eq("purchase_id", p.id);
+  if (!liErr && freshLines) lines = freshLines;
   const { error } = await sb.from("purchases").delete().eq("id", p.id);
   if (error) { toast("削除に失敗しました：" + error.message); return; }
+  // 加算した分を在庫から差し戻す（在庫がマイナスになる場合は 0 で止める）
+  // 差し戻すのは保存時に実際に加算した行（stock_added）だけ
+  for (const l of lines) {
+    if (!l.stock_added || !l.item_id || l.qty === null || l.qty === undefined || !(num(l.qty) > 0)) continue;
+    let item = items.find((it) => it.id === l.item_id);
+    if (!item) {
+      // 一覧に無い品目（アーカイブ済み等）は DB から取り直す
+      const { data: row } = await sb.from("inventory_items")
+        .select("*").eq("id", l.item_id).single();
+      if (!row) continue;
+      item = row;
+    }
+    const after = Math.max(0, num(item.stock_qty) - num(l.qty));
+    if (after !== num(item.stock_qty)) {
+      await applyStockChange(item, "out", after, "仕入れ削除");
+    }
+  }
   toast("削除しました");
-  await loadPurchases();
-  renderPurchases();
+  await loadAll();
 }
 
 // ---------- 価格変更 ----------
