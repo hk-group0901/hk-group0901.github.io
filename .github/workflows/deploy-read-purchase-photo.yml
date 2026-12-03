@@ -14,15 +14,23 @@ jobs:
           printf 'project_id = "karamenya-staff"\n' > supabase/config.toml
           cat > supabase/functions/read-purchase-photo/index.ts <<'EOF_RPP_TS'
           // ============================================================
-          // 仕入れ写真（納品書・領収書）の AI 読み取り
+          // 仕入れ写真（納品書・領収書／価格変更のお知らせ）の AI 読み取り
           // 在庫管理アプリの「仕入れ」タブから呼ばれる。
           // 入力: { photo_path }  … Storage バケット purchase-photos 内のパス
           // 処理: Supabase Auth の JWT を検証 → Service Role で画像を取得 →
-          //       Google Gemini API で { date, supplier, total_amount, items } を抽出
-          // 出力: 抽出 JSON をそのまま返す（保存はクライアント側が確認後に行う）
+          //       Google Gemini API で書類の種類を判定して情報を抽出
+          // 出力: 書類が納品書・領収書・請求書なら
+          //         { doc_type: "purchase", date, supplier, total_amount, items }
+          //       価格変更（改定・値上げ等）のお知らせなら
+          //         { doc_type: "price_change", supplier, notice_date,
+          //           items: [{ name, old_unit_price, new_unit_price, effective_date }] }
+          //       抽出 JSON をそのまま返す（保存はクライアント側が確認後に行う）
+          // Gemini API キー:
+          //   アプリの設定画面から登録し、DB（app_settings テーブル）に保存する。
+          //   この関数は Service Role で app_settings から読み取る。
+          //   GitHub Secrets / Supabase Secret は使わない。
           // 必要な Secrets:
           //   SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY … 自動注入
-          //   GEMINI_API_KEY … Google AI Studio で発行したキー
           // ============================================================
           import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 
@@ -85,23 +93,43 @@ jobs:
             return fallback || "image/jpeg";
           }
 
-          const EXTRACT_PROMPT = `あなたは日本の飲食店の経理補助です。添付された画像は、納品書・領収書・請求書のいずれかです。画像から次の情報を正確に読み取ってください。
+          const EXTRACT_PROMPT = `あなたは日本の飲食店の経理補助です。添付された画像は、仕入先から届いた書類の写真です。まず書類の種類を判定し、種類に応じた情報を正確に読み取ってください。
 
+          ■ doc_type（書類の種類）の判定
+          - "purchase": 納品書・領収書・請求書など、実際に届いた商品と金額が書かれた伝票。
+          - "price_change": 価格変更・価格改定・値上げのお知らせ。「価格改定のお知らせ」「価格変更のご案内」「値上げのお願い」「新価格のご案内」などの題名で、品目ごとの旧価格（現行価格）と新価格（改定後価格）、それがいつから適用されるかが書かれた文書。
+
+          ■ doc_type が "purchase" の場合
           - date: 伝票の日付（納品日・発行日・領収日）。YYYY-MM-DD 形式。西暦で書かれていればそのまま、和暦なら西暦に変換する。
           - supplier: 発行元の会社名・店名（仕入先）。「株式会社」「有限会社」などの法人格も含めて、印字されている通りに書く。
           - total_amount: 合計金額（円・数値のみ）。税込合計があればそれを優先する。税込が無ければ税抜合計＋消費税の合計を使う。
           - items: 明細行の一覧。各行について name（品名・印字通り）、qty（数量・数値）、unit_price（単価・円）、amount（その行の金額・円）。
+            - 値引き・値増し行、送料、消費税だけの行、小計・合計の行は items に入れない。
+            - 明細が読み取れない場合は items を空配列にする。
 
-          ルール:
+          ■ doc_type が "price_change" の場合
+          - supplier: 発行元の会社名・店名（仕入先）。法人格も含めて印字通りに書く。
+          - notice_date: 通知日・発行日・文書の日付。YYYY-MM-DD 形式（和暦なら西暦に変換）。
+          - items: 価格変更の対象品目の一覧。各品目について次の項目を返す。
+            - name: 品名（印字通り）。
+            - old_unit_price: 改定前の単価（現行価格・旧価格）。書かれていなければ null。
+            - new_unit_price: 改定後の単価（新価格）。必須。読み取れなければ null。
+            - effective_date: 新価格の適用開始日。YYYY-MM-DD 形式。
+              文面の「○月○日より」「○月○日出荷分より」「○月○日納品分より」「○月○日から適用」などの表現から判断する。
+              年の記載がなければ notice_date の年を使う（通知日より前になる場合は翌年として扱う）。
+              品目ごとに適用日が違う場合は品目ごとの日付を、文書全体で共通の場合は全品目に同じ日付を入れる。
+              どうしても判断できなければ null。
+
+          ■ 共通ルール
           - 読み取れない項目は推測せず null にする。金額・数量は数値型で返す（カンマや「円」は含めない）。
-          - 値引き・値増し行、送料、消費税だけの行は items に入れない（合計には反映済みとして扱う）。
-          - 小計・合計の行は items に入れない。
-          - 明細が読み取れない場合は items を空配列にする。`;
+          - 日付はすべて YYYY-MM-DD 形式の文字列で返す。`;
 
           const RESPONSE_SCHEMA = {
             type: "OBJECT",
             properties: {
+              doc_type: { type: "STRING", enum: ["purchase", "price_change"] },
               date: { type: "STRING", nullable: true },
+              notice_date: { type: "STRING", nullable: true },
               supplier: { type: "STRING", nullable: true },
               total_amount: { type: "NUMBER", nullable: true },
               items: {
@@ -113,13 +141,40 @@ jobs:
                     qty: { type: "NUMBER", nullable: true },
                     unit_price: { type: "NUMBER", nullable: true },
                     amount: { type: "NUMBER", nullable: true },
+                    old_unit_price: { type: "NUMBER", nullable: true },
+                    new_unit_price: { type: "NUMBER", nullable: true },
+                    effective_date: { type: "STRING", nullable: true },
                   },
                   required: ["name"],
                 },
               },
             },
-            required: ["items"],
+            required: ["doc_type", "items"],
           };
+
+          /** Gemini の返答を、クライアントが扱いやすい形にそろえる。 */
+          function normalize(parsed: unknown): Record<string, unknown> {
+            const obj = (parsed && typeof parsed === "object")
+              ? parsed as Record<string, unknown>
+              : {};
+            const items = Array.isArray(obj.items) ? obj.items : [];
+            if (obj.doc_type === "price_change") {
+              return {
+                doc_type: "price_change",
+                supplier: obj.supplier ?? null,
+                // 通知日が notice_date に入っていない場合は date 側を流用する
+                notice_date: obj.notice_date ?? obj.date ?? null,
+                items,
+              };
+            }
+            return {
+              doc_type: "purchase",
+              date: obj.date ?? null,
+              supplier: obj.supplier ?? null,
+              total_amount: obj.total_amount ?? null,
+              items,
+            };
+          }
 
           Deno.serve(async (req) => {
             if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -135,13 +190,22 @@ jobs:
                 return jsonResponse({ error: "photo_path required" }, 400);
               }
 
-              const geminiKey = Deno.env.get("GEMINI_API_KEY");
-              if (!geminiKey) {
-                return jsonResponse({ error: "GEMINI_API_KEY is not configured on the server" }, 500);
-              }
-
-              // Storage から画像を取得（Service Role）
+              // Service Role クライアント（AIキーの読み取りと Storage の取得に使う）
               const sb = serviceClient();
+
+              // Gemini API キーは DB（app_settings）から読む。アプリの設定画面で登録する。
+              const { data: keyRow, error: keyErr } = await sb
+                .from("app_settings")
+                .select("value")
+                .eq("key", "gemini_api_key")
+                .maybeSingle();
+              const geminiKey = keyRow?.value?.trim();
+              if (keyErr || !geminiKey) {
+                return jsonResponse(
+                  { error: "AIキーが未設定です。アプリの設定からキーを登録してください" },
+                  500,
+                );
+              }
               const { data: blob, error: dlErr } = await sb.storage
                 .from("purchase-photos")
                 .download(photoPath);
@@ -200,24 +264,18 @@ jobs:
               } catch {
                 return jsonResponse({ error: "Gemini response was not valid JSON", raw: text }, 500);
               }
-              return jsonResponse(parsed);
+              return jsonResponse(normalize(parsed));
             } catch (e) {
               return jsonResponse({ error: `unexpected error: ${String(e)}` }, 500);
             }
           });
           EOF_RPP_TS
-      - name: Link project and set GEMINI_API_KEY secret
+      - name: Link project
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "ERROR: GitHub Secret GEMINI_API_KEY is not set. Add it in repo Settings > Secrets and variables > Actions, then re-run."
-            exit 1
-          fi
           supabase link --project-ref wdbkdwhtocbdaufxufqs
-          supabase secrets set GEMINI_API_KEY="$GEMINI_API_KEY"
-          echo SECRET_SET
+          echo LINKED
       - name: Deploy function
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
