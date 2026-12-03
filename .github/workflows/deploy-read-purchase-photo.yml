@@ -131,7 +131,7 @@ jobs:
               date: { type: "STRING", nullable: true },
               notice_date: { type: "STRING", nullable: true },
               supplier: { type: "STRING", nullable: true },
-              total_amount: { type: "NUMBER", nullable: true },
+              total_amount: { type: "INTEGER", nullable: true },
               items: {
                 type: "ARRAY",
                 items: {
@@ -139,10 +139,10 @@ jobs:
                   properties: {
                     name: { type: "STRING" },
                     qty: { type: "NUMBER", nullable: true },
-                    unit_price: { type: "NUMBER", nullable: true },
-                    amount: { type: "NUMBER", nullable: true },
-                    old_unit_price: { type: "NUMBER", nullable: true },
-                    new_unit_price: { type: "NUMBER", nullable: true },
+                    unit_price: { type: "INTEGER", nullable: true },
+                    amount: { type: "INTEGER", nullable: true },
+                    old_unit_price: { type: "INTEGER", nullable: true },
+                    new_unit_price: { type: "INTEGER", nullable: true },
                     effective_date: { type: "STRING", nullable: true },
                   },
                   required: ["name"],
@@ -219,35 +219,42 @@ jobs:
               const base64 = toBase64(buf);
               const mimeType = mimeFromPath(photoPath, blob.type || undefined);
 
-              // Gemini へ送信
-              const model = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
-              const res = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": geminiKey,
-                  },
-                  body: JSON.stringify({
-                    contents: [{
-                      parts: [
-                        { text: EXTRACT_PROMPT },
-                        { inline_data: { mime_type: mimeType, data: base64 } },
-                      ],
-                    }],
-                    generationConfig: {
-                      responseMimeType: "application/json",
-                      responseSchema: RESPONSE_SCHEMA,
-                      temperature: 0,
-                    },
-                  }),
+              // Gemini へ送信（503 は混雑時の一時エラーのため1回だけ再試行する）
+              const model = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash";
+              const geminiBody = JSON.stringify({
+                contents: [{
+                  parts: [
+                    { text: EXTRACT_PROMPT },
+                    { inline_data: { mime_type: mimeType, data: base64 } },
+                  ],
+                }],
+                generationConfig: {
+                  responseMimeType: "application/json",
+                  responseSchema: RESPONSE_SCHEMA,
+                  temperature: 0,
+                  maxOutputTokens: 4096,
                 },
-              );
-              if (!res.ok) {
-                const detail = await res.text();
+              });
+              let res: Response | null = null;
+              for (let attempt = 0; attempt < 2; attempt++) {
+                res = await fetch(
+                  `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+                  {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      "x-goog-api-key": geminiKey,
+                    },
+                    body: geminiBody,
+                  },
+                );
+                if (res.ok || res.status !== 503 || attempt === 1) break;
+                await new Promise((r) => setTimeout(r, 3000));
+              }
+              if (!res || !res.ok) {
+                const detail = res ? await res.text() : "no response";
                 return jsonResponse(
-                  { error: `Gemini API error (${res.status}): ${detail.slice(0, 500)}` },
+                  { error: `Gemini API error (${res?.status ?? 0}): ${detail.slice(0, 500)}` },
                   500,
                 );
               }
