@@ -892,6 +892,16 @@ if (rec.clock_in) lines.push(`出勤 ${t(rec.clock_in)}`);
 if (rec.clock_out) lines.push(`退勤 ${t(rec.clock_out)}`);
 return lines;
 }
+// 出勤タップのみの社員（柳村・島本）かどうか。
+// 給与計算では、辛麺屋出勤手当（cross_allowance）が設定された社員が
+// 「出勤タップのみ・退勤不要」の扱いで、その顔ぶれは pay_type === "salary"
+// の社員と一致する（computePayroll の isSalary 判定と同じ2名）。
+// キオスクでは他人の staff 行（cross_allowance 列）が RLS で読めず、
+// staff_directory 経由の pay_type でしか判定できないため、両方を見る。
+function isCheckInOnly(staffId) {
+const s = STAFF.find((x) => x.id === staffId) || (ME && ME.id === staffId? ME: null);
+return!!s && (s.pay_type === "salary" || (s.cross_allowance || 0) > 0);
+}
 let staleOpenIds = new Set(); // 前日以前の未退勤レコードの id（日付ラベル表示用）
 const staleLabel = (r) => staleOpenIds.has(r.id)? `（${r.date.slice(5).replace("-", "/")}〜）`: "";
 async function renderClock() {
@@ -899,7 +909,10 @@ const today = bizDate();
 const records = await DB.todayAttendance(today);
 // 前日以前の退勤押し忘れ（未退勤レコード）も、出勤中として
 // ボードで扱えるよう取り込む（31日以内は DB.openAttendance 側で絞る）。
-const stale = (await DB.openAttendance()).filter((a) => a.date < today);
+// ただし出勤タップのみの社員（柳村・島本）は退勤を押さないため未退勤が
+// 永遠に残り続ける。過去日の分は「出勤中」表示に混ぜない（当日の分は
+// todayAttendance 側で通常表示される）。時給スタッフは従来どおり。
+const stale = (await DB.openAttendance()).filter((a) => a.date < today &&!isCheckInOnly(a.staff_id));
 staleOpenIds = new Set(stale.map((a) => a.id));
 stale.forEach((s) => { if (!records.some((r) => r.id === s.id)) records.push(s); });
 // 管理者（admin）は「打刻」タブが管理者ホームになる（通常スタッフ向けの
@@ -1023,9 +1036,12 @@ $("kiosk-today").innerHTML = lines.length? lines.map(esc).join("<br>"): "";
 async function getOrCreateFor(staffId) {
 // 未退勤のレコード（前日以前の押し忘れ含む）があれば、それを優先して返す。
 // 退勤・休憩の操作が過去日のレコードにも効くようにするため。
-const open = (await DB.openAttendance()).find((a) => a.staff_id === staffId);
-if (open) return open;
+// ただし出勤タップのみの社員（柳村・島本）は退勤を押さないので、過去日の
+// 未退勤レコードは対象にしない（当日の出勤タップを妨げないため）。
 const today = bizDate();
+const open = (await DB.openAttendance()).find((a) => a.staff_id === staffId
+&&!(isCheckInOnly(staffId) && a.date < today));
+if (open) return open;
 const records = await DB.todayAttendance(today);
 let rec = records.find((a) => a.staff_id === staffId);
 if (!rec) {
