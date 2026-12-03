@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>辛麺屋 在庫管理</title>
+<meta name="description" content="辛麺屋 物語の在庫・発注・棚卸しアプリ">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#171310">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="styles.css">
+<script src="config.js"></script>
+<!-- Supabase JS クライアント (CDN) -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+
+<!-- ============ ログイン ============ -->
+<section id="view-login" class="view active">
+  <div class="login-wrap">
+    <div style="text-align:center">
+      <img src="icons/icon-192.png" alt="" width="92" height="92" style="border-radius:24px">
+      <div class="login-title">辛麺屋 在庫管理</div>
+      <div class="login-sub">スタッフアプリと同じ<br>メールアドレスとパスワードでログイン</div>
+    </div>
+    <form id="login-form" style="margin-top:20px">
+      <div class="field">
+        <label for="login-email">メールアドレス</label>
+        <input id="login-email" type="email" autocomplete="username" placeholder="you@karamenya-staff.app">
+      </div>
+      <div class="field">
+        <label for="login-password">パスワード</label>
+        <input id="login-password" type="password" autocomplete="current-password" placeholder="パスワード">
+      </div>
+      <button class="btn-primary" type="submit">ログインする</button>
+      <p class="hint" style="text-align:center;margin-top:12px">
+        パスワードを忘れたら、神坂さんか柳村さんに聞いてね。
+      </p>
+    </form>
+  </div>
+</section>
+
+<!-- ============ アプリ本体 ============ -->
+<div id="app-shell" style="display:none">
+  <header class="app-header">
+    <div>
+      <div class="shop-name">辛麺屋 物語</div>
+      <div class="app-name">在庫管理</div>
+    </div>
+    <div class="header-right">
+      <div class="user-mail" id="user-mail"></div>
+      <button class="btn-small" id="btn-logout" type="button">ログアウト</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ===== 在庫 ===== -->
+    <section id="tab-stock" class="tab active">
+      <div class="stock-value" id="stock-value" style="display:none"></div>
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="品目をさがす">
+        <button class="btn-accent" id="btn-add" type="button">＋ 品目を追加</button>
+      </div>
+      <div id="stock-list"></div>
+    </section>
+
+    <!-- ===== 発注 ===== -->
+    <section id="tab-order" class="tab">
+      <p class="hint">発注点を下回っている品目です。発注したら「入庫 ＋」で在庫を増やしてください。</p>
+      <div id="order-list"></div>
+    </section>
+
+    <!-- ===== 棚卸し ===== -->
+    <section id="tab-count" class="tab">
+      <p class="hint">実際の数を入れて「保存」を押すと、在庫数が実数に合います。帳簿との差が表示されます。</p>
+      <div id="count-list"></div>
+    </section>
+
+    <!-- ===== 履歴 ===== -->
+    <section id="tab-history" class="tab">
+      <div id="history-list"></div>
+    </section>
+
+    <!-- ===== 仕入れ ===== -->
+    <section id="tab-purchase" class="tab">
+      <div class="month-nav">
+        <button class="btn-small" id="pur-prev" type="button">◀ 前の月</button>
+        <div class="month-label" id="pur-month-label"></div>
+        <button class="btn-small" id="pur-next" type="button">次の月 ▶</button>
+      </div>
+      <div class="pur-actions">
+        <button class="btn-accent" id="btn-photo" type="button">写真で登録</button>
+        <button class="btn-ghost" id="btn-manual" type="button">手入力で登録</button>
+      </div>
+      <input id="photo-input" type="file" accept="image/*" style="display:none">
+      <div id="purchase-summary"></div>
+      <div id="purchase-list"></div>
+    </section>
+  </main>
+
+  <!-- ===== 下部タブ ===== -->
+  <nav class="tabbar">
+    <button class="tabbtn active" data-tab="stock" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></svg>
+      <span>在庫</span>
+    </button>
+    <button class="tabbtn" data-tab="order" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="20" r="1.6"/><circle cx="17" cy="20" r="1.6"/><path d="M3 4h2l2.4 11h10.4l2.2-8H7"/></svg>
+      <span>発注</span><span class="badge" id="order-badge" style="display:none">0</span>
+    </button>
+    <button class="tabbtn" data-tab="count" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5a3 3 0 016 0"/><path d="M9.3 14.2l2 2 3.6-4.2"/></svg>
+      <span>棚卸し</span>
+    </button>
+    <button class="tabbtn" data-tab="history" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5v5h5"/><path d="M4.6 10a8 8 0 1 1-.6 3.2"/><path d="M12 8v4l3 2"/></svg>
+      <span>履歴</span>
+    </button>
+    <button class="tabbtn" data-tab="purchase" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.4-2 1.4-2-1.4L10 21l-2-1.4L6 21z"/><path d="M9 8h6M9 12h6"/></svg>
+      <span>仕入れ</span>
+    </button>
+  </nav>
+</div>
+
+<!-- ============ 数量入力モーダル ============ -->
+<div id="qty-modal" class="modal" style="display:none">
+  <div class="modal-card">
+    <div class="modal-title" id="qty-title">入庫</div>
+    <div class="modal-item" id="qty-item"></div>
+    <div class="qty-row">
+      <button class="qty-btn" id="qty-minus" type="button">−</button>
+      <input id="qty-input" type="number" inputmode="decimal" step="any" value="1">
+      <button class="qty-btn" id="qty-plus" type="button">＋</button>
+    </div>
+    <div class="quick-row">
+      <button class="quick-btn" data-q="1" type="button">1</button>
+      <button class="quick-btn" data-q="5" type="button">5</button>
+      <button class="quick-btn" data-q="10" type="button">10</button>
+      <button class="quick-btn" data-q="20" type="button">20</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="qty-cancel" type="button">やめる</button>
+      <button class="btn-primary" id="qty-ok" type="button">決定</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 品目編集モーダル ============ -->
+<div id="edit-modal" class="modal" style="display:none">
+  <div class="modal-card">
+    <div class="modal-title" id="edit-title">品目を追加</div>
+    <form id="edit-form">
+      <div class="field">
+        <label for="edit-name">品目名</label>
+        <input id="edit-name" type="text" maxlength="60" required>
+      </div>
+      <div class="field">
+        <label for="edit-category">カテゴリ</label>
+        <select id="edit-category">
+          <option value="食材">食材</option>
+          <option value="飲料・酒類">飲料・酒類</option>
+          <option value="消耗品">消耗品</option>
+          <option value="その他">その他</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="edit-unit">単位（本・袋・箱など）</label>
+        <input id="edit-unit" type="text" maxlength="10" placeholder="例：本">
+      </div>
+      <div class="field">
+        <label for="edit-supplier">仕入先</label>
+        <input id="edit-supplier" type="text" maxlength="60" placeholder="例：株式会社成松">
+      </div>
+      <div class="field">
+        <label for="edit-rp">発注点（空欄＝アラートなし）</label>
+        <input id="edit-rp" type="number" inputmode="decimal" step="any" min="0" placeholder="例：2">
+      </div>
+      <div class="field">
+        <label for="edit-stock" id="edit-stock-label">現在の在庫数（直接設定）</label>
+        <input id="edit-stock" type="number" inputmode="decimal" step="any" min="0" value="0">
+      </div>
+      <div class="field">
+        <label for="edit-price">単価（円・在庫金額の計算用、空欄＝未設定）</label>
+        <input id="edit-price" type="number" inputmode="decimal" step="any" min="0" placeholder="例：1200">
+      </div>
+      <div class="modal-actions">
+        <button class="btn-ghost" id="edit-cancel" type="button">やめる</button>
+        <button class="btn-primary" type="submit">保存</button>
+      </div>
+      <button class="btn-danger" id="edit-archive" type="button" style="display:none">この品目を使わない（アーカイブ）</button>
+    </form>
+  </div>
+</div>
+
+<!-- ============ 仕入れ登録モーダル ============ -->
+<div id="purchase-modal" class="modal" style="display:none">
+  <div class="modal-card">
+    <div class="modal-title">仕入れを登録</div>
+    <div class="modal-item" id="pur-status"></div>
+    <img id="pur-photo-preview" alt="" style="display:none">
+    <form id="purchase-form">
+      <div class="field">
+        <label for="pur-date">日付</label>
+        <input id="pur-date" type="date" required>
+      </div>
+      <div class="field">
+        <label for="pur-supplier">仕入先</label>
+        <input id="pur-supplier" type="text" maxlength="60" placeholder="例：株式会社成松">
+      </div>
+      <div class="field">
+        <label for="pur-total">合計金額（円・税込）</label>
+        <input id="pur-total" type="number" inputmode="numeric" step="1" min="0" placeholder="例：48610">
+      </div>
+      <div class="field">
+        <label>明細（品名が既存の品目と一致すると紐付きます）</label>
+        <div id="pur-items"></div>
+        <button class="btn-ghost" id="pur-add-row" type="button" style="width:100%;margin-top:8px">＋ 明細を1行追加</button>
+      </div>
+      <div class="field">
+        <label for="pur-note">メモ</label>
+        <input id="pur-note" type="text" maxlength="200">
+      </div>
+      <div class="modal-actions">
+        <button class="btn-ghost" id="pur-cancel" type="button">やめる</button>
+        <button class="btn-primary" id="pur-save" type="submit">登録する</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="app.js"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(function (e) { console.warn(e); });
+}
+</script>
+</body>
+</html>
