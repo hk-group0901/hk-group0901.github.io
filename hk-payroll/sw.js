@@ -1,7 +1,7 @@
 /* 辛麺屋 物語 給与アプリ Service Worker
    - 静的ファイルのキャッシュ（オフラインでも画面が開けるように）
 */
-const CACHE_NAME = "hk-payroll-v17";
+const CACHE_NAME = "hk-payroll-v18";
 const STATIC_FILES = [
   "./?v=17",
   "./index.html?v=17",
