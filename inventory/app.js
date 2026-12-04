@@ -1,7 +1,9 @@
 /* ============================================================
 辛麺屋 物語 在庫管理アプリ
 - ログインなしで即起動（通信は Supabase の anon キーで行う）
-- 在庫 / 発注 / 棚卸し / 履歴 / 仕入れ の5タブ
+- 在庫 / 発注 / 棚卸し / 履歴 / 仕入れ / リスト の6タブ
+- リストタブは日付ごとの「発注・買い出しリスト」（order_list_items）。
+  スタッフが LINE に書かなくて済むよう、アプリ内で共有・完了チェックできる
 - 仕入れは写真（納品書・領収書）を Edge Function 経由で AI 読み取りして登録
 - 仕入れ登録時、品目に紐づいた明細行は在庫へ自動加算（行ごとに「在庫に足す」ON/OFF 可）
   仕入れを削除すると、加算した分は在庫から差し戻される（0未満にはならない）
@@ -32,6 +34,10 @@ let purchases = [];   // purchases（表示中の月）+ items をぶら下げ�
 let purMonth = null;  // 仕入れタブの表示月 'YYYY-MM'
 let purPhotoPath = null; // 登録フォームに添付中の写真（Storage パス）
 let priceChanges = []; // price_changes（全件。適用待ち・適用済み）
+let orderList = [];   // order_list_items（リストタブで表示中の日付分）
+let listDate = null;  // リストタブの表示日 'YYYY-MM-DD'（初期値は今日）
+let listKind = "order"; // リスト追加フォームの種別 'order' | 'shopping'
+let todayOrderItemIds = new Set(); // 今日のリストに発注として入っている品目id（発注タブの「追加済み」判定用）
 
 // ---------- ユーティリティ ----------
 const $ = (id) => document.getElementById(id);
@@ -112,6 +118,8 @@ async function loadAll() {
   }
   await loadPurchases();
   await loadSupplierNames();
+  await loadList();
+  await loadTodayOrderIds();
   renderAll();
 }
 
@@ -132,6 +140,39 @@ function renderSupplierList() {
   const dl = $("supplier-list");
   if (!dl) return;
   dl.innerHTML = supplierNames.map((n) => `<option value="${esc(n)}">`).join("");
+}
+
+// 品目の候補（リスト追加フォームの datalist）
+function renderItemList() {
+  const dl = $("item-list");
+  if (!dl) return;
+  dl.innerHTML = sortedItems().map((it) => `<option value="${esc(it.name)}">`).join("");
+}
+
+// ---------- 発注・買い出しリスト ----------
+async function loadList() {
+  if (!listDate) listDate = todayStr();
+  const { data, error } = await sb.from("order_list_items")
+    .select("*").eq("list_date", listDate)
+    .order("created_at", { ascending: true });
+  if (error) { toast("リストの読み込みに失敗しました：" + error.message); orderList = []; return; }
+  orderList = data || [];
+  // 表示日が今日なら、発注タブの「追加済み」判定も手元の行から合わせておく
+  if (listDate === todayStr()) syncTodayOrderIds();
+}
+function syncTodayOrderIds() {
+  todayOrderItemIds = new Set(
+    orderList.filter((r) => r.kind === "order" && r.item_id !== null && r.item_id !== undefined)
+      .map((r) => r.item_id)
+  );
+}
+// 発注タブの「追加済み」判定用に、今日の発注行の品目idだけを取り直す
+async function loadTodayOrderIds() {
+  const { data, error } = await sb.from("order_list_items")
+    .select("item_id").eq("list_date", todayStr()).eq("kind", "order")
+    .not("item_id", "is", null);
+  if (error) return; // 判定に使えないだけなので、読み込み自体は止めない
+  todayOrderItemIds = new Set((data || []).map((r) => r.item_id));
 }
 
 // 履歴の「もっと見る」：取得件数を増やして再取得する
@@ -249,6 +290,7 @@ function renderOrder() {
   $("order-list").innerHTML = lows.map((it) => {
     const short = num(it.reorder_point) - num(it.stock_qty);
     const shortText = short > 0 ? `あと ${fmtQty(short)}${esc(it.unit || "")} 不足` : "在庫が発注点以下です";
+    const inList = todayOrderItemIds.has(it.id);
     return `<div class="card">
       <div class="card-top">
         <div>
@@ -260,6 +302,9 @@ function renderOrder() {
       <div class="order-short">${shortText}</div>
       <div class="card-actions">
         <button class="btn-in" data-act="in" data-id="${it.id}" type="button">入庫 ＋</button>
+        ${inList
+          ? '<button class="btn-edit" type="button" disabled>リスト追加済み</button>'
+          : `<button class="btn-edit" data-act="list-add-order" data-id="${it.id}" type="button">リストへ</button>`}
       </div>
     </div>`;
   }).join("");
@@ -309,7 +354,197 @@ function renderHistory() {
   }).join("");
 }
 
-function renderAll() { renderStock(); renderOrder(); renderCount(); renderHistory(); renderPurchases(); renderPriceChanges(); }
+// ---------- 描画：発注・買い出しリスト ----------
+const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
+function renderList() {
+  const label = $("list-date-label");
+  if (!label) return;
+  const d = new Date((listDate || todayStr()) + "T00:00:00");
+  label.textContent = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）`;
+  const clearBtn = $("list-clear-done");
+  if (clearBtn) clearBtn.style.display = orderList.some((r) => r.done) ? "" : "none";
+  const rowHtml = (r) => {
+    const meta = [];
+    if (r.kind === "order" && r.supplier) meta.push("仕入先: " + esc(r.supplier));
+    if (r.note) meta.push(esc(r.note));
+    if (r.done && r.done_at) meta.push("完了 " + fmtDT(r.done_at));
+    const qtyText = r.qty !== null && r.qty !== undefined
+      ? `<span class="list-qty">${fmtQty(r.qty)}${esc(r.unit || "")}</span>` : "";
+    return `<div class="list-row${r.done ? " done" : ""}">
+      <input type="checkbox" class="list-check" data-act="list-toggle" data-id="${r.id}" ${r.done ? "checked" : ""}>
+      <div class="list-main">
+        <div class="list-name">${esc(r.name)}${qtyText}</div>
+        ${meta.length ? `<div class="list-meta">${meta.join(" ・ ")}</div>` : ""}
+      </div>
+      <button class="btn-danger-inline" data-act="list-del" data-id="${r.id}" type="button">削除</button>
+    </div>`;
+  };
+  const groupHtml = (kind, title) => {
+    const rows = orderList.filter((r) => r.kind === kind);
+    if (!rows.length) return "";
+    return `<div class="pc-head">${title}（${rows.length}件）</div>` + rows.map(rowHtml).join("");
+  };
+  const html = groupHtml("order", "発注（業者へ）") + groupHtml("shopping", "買い出し");
+  $("list-groups").innerHTML = html ||
+    '<div class="empty">この日のリストはまだありません。下のフォームから追加できます</div>';
+}
+
+// リストの行テキスト（コピー用・画面表示共通の並び）
+function listRowText(r) {
+  let s = `・${r.done ? "☑" : "□"} ${r.name}`;
+  if (r.qty !== null && r.qty !== undefined) s += ` ${fmtQty(r.qty)}${r.unit || ""}`;
+  if (r.kind === "order" && r.supplier) s += `（${r.supplier}）`;
+  if (r.note) s += ` ※${r.note}`;
+  return s;
+}
+function buildListText() {
+  const d = new Date((listDate || todayStr()) + "T00:00:00");
+  const lines = [`${d.getMonth() + 1}/${d.getDate()}（${WEEKDAYS[d.getDay()]}） 発注・買い出しリスト`];
+  for (const [kind, title] of [["order", "【発注】"], ["shopping", "【買い出し】"]]) {
+    const rows = orderList.filter((r) => r.kind === kind);
+    if (!rows.length) continue;
+    lines.push(title);
+    for (const r of rows) lines.push(listRowText(r));
+  }
+  if (lines.length === 1) lines.push("（この日のリストはまだありません）");
+  return lines.join("\n");
+}
+async function copyListText(btn) {
+  const text = buildListText();
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("リストをコピーしました");
+      return;
+    } catch (_) { /* 失敗したらテキスト表示にフォールバックする */ }
+  }
+  const ta = $("list-copy-text");
+  ta.style.display = "";
+  ta.value = text;
+  ta.focus();
+  ta.select();
+  toast("コピーできない環境のため、テキストを表示しました。長押しでコピーしてください");
+}
+
+function shiftListDate(delta) {
+  const d = new Date((listDate || todayStr()) + "T00:00:00");
+  d.setDate(d.getDate() + delta);
+  listDate = `${monthOf(d)}-${String(d.getDate()).padStart(2, "0")}`;
+  $("list-copy-text").style.display = "none";
+  loadList().then(renderList);
+}
+function gotoListToday() {
+  listDate = todayStr();
+  $("list-copy-text").style.display = "none";
+  loadList().then(renderList);
+}
+
+// 完了チェックの切り替え（done_at も一緒に記録する）
+async function toggleListDone(row, checked) {
+  const { error } = await sb.from("order_list_items")
+    .update({ done: checked, done_at: checked ? new Date().toISOString() : null })
+    .eq("id", row.id);
+  if (error) { toast("更新に失敗しました：" + error.message); renderList(); return; }
+  row.done = checked;
+  row.done_at = checked ? new Date().toISOString() : null;
+  renderList();
+}
+async function deleteListRow(row) {
+  const { error } = await sb.from("order_list_items").delete().eq("id", row.id);
+  if (error) { toast("削除に失敗しました：" + error.message); return; }
+  if (listDate === todayStr()) syncTodayOrderIdsFromDelete(row);
+  await loadList();
+  renderList();
+  renderOrder();
+}
+// 削除した行が今日の発注行だった場合、「追加済み」判定からも外す
+function syncTodayOrderIdsFromDelete(row) {
+  if (row.kind !== "order" || row.item_id === null || row.item_id === undefined) return;
+  if (!orderList.some((r) => r.id !== row.id && r.kind === "order" && r.item_id === row.item_id)) {
+    todayOrderItemIds.delete(row.item_id);
+  }
+}
+async function clearDoneList(btn) {
+  if (!guardStart("list-clear", btn)) return;
+  try {
+    const { error } = await sb.from("order_list_items").delete()
+      .eq("list_date", listDate).eq("done", true);
+    if (error) { toast("削除に失敗しました：" + error.message); return; }
+    toast("完了した項目を削除しました");
+    await loadList();
+    if (listDate === todayStr()) syncTodayOrderIds();
+    renderList();
+    renderOrder();
+  } finally { guardEnd("list-clear", btn); }
+}
+
+// 追加フォームの種別切り替え
+function setListKind(kind) {
+  listKind = kind;
+  $("list-kind-order").classList.toggle("active", kind === "order");
+  $("list-kind-shopping").classList.toggle("active", kind === "shopping");
+}
+
+// 追加フォーム送信：品名が既存の品目と完全一致したら item_id・単位・仕入先を紐づける
+async function submitListAdd(btn) {
+  if (!guardStart("list-add", btn)) return;
+  try {
+    const name = $("list-name").value.trim();
+    if (!name) { toast("品名を入れてください"); return; }
+    const m = matchItem(name);
+    const qtyRaw = $("list-qty").value;
+    const unitVal = $("list-unit").value.trim();
+    const supVal = $("list-supplier").value.trim();
+    const { error } = await sb.from("order_list_items").insert({
+      list_date: listDate,
+      item_id: m ? m.id : null,
+      name,
+      qty: qtyRaw === "" ? null : num(qtyRaw),
+      unit: unitVal || (m ? (m.unit || null) : null),
+      kind: listKind,
+      supplier: supVal || (m && listKind === "order" ? (m.supplier || null) : null),
+      note: $("list-note").value.trim() || null
+    });
+    if (error) { toast("追加に失敗しました：" + error.message); return; }
+    toast("リストに追加しました");
+    $("list-name").value = "";
+    $("list-qty").value = "";
+    $("list-unit").value = "";
+    $("list-note").value = "";
+    $("list-match").textContent = "";
+    await loadList();
+    renderList();
+    renderOrder();
+  } finally { guardEnd("list-add", btn); }
+}
+
+// 発注タブの「リストへ」：今日のリストに発注として追加する。
+// 数量の初期値は不足数（発注点−現在庫、最低1）。
+async function addToListFromOrder(item, btn) {
+  const key = "list-add-order-" + item.id;
+  if (!guardStart(key, btn)) return;
+  try {
+    if (todayOrderItemIds.has(item.id)) { toast("今日のリストに入っています"); return; }
+    const short = Math.max(1, num(item.reorder_point) - num(item.stock_qty));
+    const { error } = await sb.from("order_list_items").insert({
+      list_date: todayStr(),
+      item_id: item.id,
+      name: item.name,
+      qty: short,
+      unit: item.unit || null,
+      kind: "order",
+      supplier: item.supplier || null,
+      note: null
+    });
+    if (error) { toast("リストへの追加に失敗しました：" + error.message); return; }
+    todayOrderItemIds.add(item.id);
+    toast(`「${item.name}」を今日の発注リストに追加しました`);
+    if (listDate === todayStr()) { await loadList(); renderList(); }
+    renderOrder();
+  } finally { guardEnd(key, btn); }
+}
+
+function renderAll() { renderStock(); renderOrder(); renderCount(); renderHistory(); renderPurchases(); renderPriceChanges(); renderList(); renderItemList(); }
 
 // ---------- 数量モーダル ----------
 function openQty(item, type) {
@@ -1270,12 +1505,23 @@ document.addEventListener("click", (e) => {
     }
     return;
   }
+  if (btn.dataset.act === "list-toggle") {
+    const row = orderList.find((x) => x.id === Number(btn.dataset.id));
+    if (row) toggleListDone(row, btn.checked);
+    return;
+  }
+  if (btn.dataset.act === "list-del") {
+    const row = orderList.find((x) => x.id === Number(btn.dataset.id));
+    if (row) deleteListRow(row);
+    return;
+  }
   const item = items.find((it) => it.id === Number(btn.dataset.id));
   if (!item) return;
   if (btn.dataset.act === "in") openQty(item, "in");
   else if (btn.dataset.act === "out") openQty(item, "out");
   else if (btn.dataset.act === "edit") openEdit(item);
   else if (btn.dataset.act === "count") submitCount(item, $("count-" + item.id), btn);
+  else if (btn.dataset.act === "list-add-order") addToListFromOrder(item, btn);
 });
 $("pur-prev").addEventListener("click", () => shiftPurMonth(-1));
 $("pur-next").addEventListener("click", () => shiftPurMonth(1));
@@ -1304,6 +1550,36 @@ $("qty-modal").addEventListener("click", (e) => { if (e.target === $("qty-modal"
 $("edit-modal").addEventListener("click", (e) => { if (e.target === $("edit-modal")) closeEdit(); });
 
 $("btn-history-more").addEventListener("click", (e) => loadMoreHistory(e.currentTarget));
+
+// ---------- リストタブの操作 ----------
+$("list-prev").addEventListener("click", () => shiftListDate(-1));
+$("list-next").addEventListener("click", () => shiftListDate(1));
+$("list-today").addEventListener("click", gotoListToday);
+$("list-copy").addEventListener("click", (e) => copyListText(e.currentTarget));
+$("list-clear-done").addEventListener("click", (e) => clearDoneList(e.currentTarget));
+$("list-add").addEventListener("click", (e) => submitListAdd(e.currentTarget));
+$("list-kind-order").addEventListener("click", () => setListKind("order"));
+$("list-kind-shopping").addEventListener("click", () => setListKind("shopping"));
+// 品名が既存の品目と完全一致したら、単位・仕入先を自動で入れる
+// （自動で入れた値をスタッフが手で直した場合は、その入力を上書きしない）
+let listAutoUnit = "", listAutoSupplier = "";
+$("list-name").addEventListener("input", () => {
+  const m = matchItem($("list-name").value);
+  const unitEl = $("list-unit"), supEl = $("list-supplier");
+  if (m) {
+    if (!unitEl.value || unitEl.value === listAutoUnit) {
+      unitEl.value = m.unit || "";
+      listAutoUnit = m.unit || "";
+    }
+    if (!supEl.value || supEl.value === listAutoSupplier) {
+      supEl.value = m.supplier || "";
+      listAutoSupplier = m.supplier || "";
+    }
+    $("list-match").textContent = `既存の品目「${m.name}」と一致しています`;
+  } else {
+    $("list-match").textContent = "";
+  }
+});
 
 // ---------- 起動（ログインなしで即表示） ----------
 // 読み込みに失敗したら、画面に失敗表示と「再読み込み」ボタンを出す。

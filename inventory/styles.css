@@ -190,12 +190,12 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
   padding-bottom: env(safe-area-inset-bottom);
 }
 .tabbtn {
-  flex: 1; position: relative; padding: 9px 2px 8px;
+  flex: 1; position: relative; padding: 9px 1px 8px; min-width: 0;
   display: flex; flex-direction: column; align-items: center; gap: 2px;
   background: transparent; border: none; color: var(--ink-sub);
-  font-size: .8rem; font-weight: 700;
+  font-size: .76rem; font-weight: 700; white-space: nowrap;
 }
-.tabbtn svg { width: 26px; height: 26px; }
+.tabbtn svg { width: 25px; height: 25px; }
 .tabbtn.active { color: var(--accent); }
 .tabbtn.active::before {
   content: ""; position: absolute; top: 0; left: 22%; right: 22%;
@@ -361,6 +361,42 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
 }
 .pc-date-edit input:focus { outline: none; border-color: var(--accent); }
 .pc-date-edit .btn-small { white-space: nowrap; }
+
+/* ---------- 発注・買い出しリスト ---------- */
+.list-actions-row { display: flex; gap: 8px; margin-bottom: 14px; }
+.list-actions-row .btn-small { flex: 1; white-space: nowrap; }
+#list-copy-text {
+  width: 100%; padding: 12px; margin-bottom: 14px; font-size: .95rem;
+  background: var(--card); color: var(--ink);
+  border: 2px solid var(--line); border-radius: 12px;
+  font-family: var(--font); line-height: 1.6;
+}
+.list-row {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 12px 2px; border-bottom: 1px solid var(--line);
+}
+.list-check {
+  flex: 0 0 auto; width: 28px; height: 28px; margin-top: 2px;
+  accent-color: var(--accent); cursor: pointer;
+}
+.list-main { flex: 1; min-width: 0; }
+.list-name { font-weight: 700; font-size: 1.08rem; line-height: 1.4; }
+.list-qty { font-weight: 800; margin-left: 6px; white-space: nowrap; }
+.list-row.done .list-name { text-decoration: line-through; color: var(--ink-sub); }
+.list-meta { font-size: .88rem; color: var(--ink-sub); }
+.list-row .btn-danger-inline { flex: 0 0 auto; margin-left: 0; }
+.list-form-nums { display: flex; gap: 10px; }
+.list-form-nums .field { flex: 1; }
+.kind-toggle { display: flex; gap: 8px; }
+.kind-btn {
+  flex: 1; padding: 13px 8px; font-size: 1rem; font-weight: 700;
+  background: var(--card); color: var(--ink-sub);
+  border: 2px solid var(--line); border-radius: 12px;
+}
+.kind-btn.active {
+  background: linear-gradient(180deg, var(--accent), var(--accent-deep));
+  color: #fff; border-color: var(--accent-deep);
+}
 
 /* ---------- トースト ---------- */
 .toast {

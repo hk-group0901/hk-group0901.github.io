@@ -81,6 +81,56 @@
       <button class="btn-ghost" id="btn-pc-manual" type="button" style="width:100%;margin-bottom:14px">＋ 価格変更を手入力で追加</button>
       <div id="price-change-list"></div>
     </section>
+
+    <!-- ===== 発注・買い出しリスト ===== -->
+    <section id="tab-list" class="tab">
+      <div class="month-nav">
+        <button class="btn-small" id="list-prev" type="button">◀ 前日</button>
+        <div class="month-label" id="list-date-label"></div>
+        <button class="btn-small" id="list-next" type="button">翌日 ▶</button>
+      </div>
+      <div class="list-actions-row">
+        <button class="btn-small" id="list-today" type="button">今日</button>
+        <button class="btn-small" id="list-copy" type="button">テキストをコピー</button>
+        <button class="btn-small" id="list-clear-done" type="button" style="display:none">完了をまとめて削除</button>
+      </div>
+      <textarea id="list-copy-text" rows="10" readonly style="display:none"></textarea>
+      <div id="list-groups"></div>
+
+      <div class="card" style="margin-top:22px">
+        <div class="field">
+          <label for="list-name">品名（既存の品目からも選べます）</label>
+          <input id="list-name" type="text" maxlength="60" placeholder="例：辛麺スープ" list="item-list">
+          <div class="pr-match" id="list-match"></div>
+        </div>
+        <div class="list-form-nums">
+          <div class="field">
+            <label for="list-qty">数量</label>
+            <input id="list-qty" type="number" inputmode="decimal" step="any" min="0" placeholder="例：2">
+          </div>
+          <div class="field">
+            <label for="list-unit">単位</label>
+            <input id="list-unit" type="text" maxlength="10" placeholder="例：ケース">
+          </div>
+        </div>
+        <div class="field">
+          <label>種別</label>
+          <div class="kind-toggle">
+            <button class="kind-btn active" id="list-kind-order" type="button">発注（業者へ）</button>
+            <button class="kind-btn" id="list-kind-shopping" type="button">買い出し</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="list-supplier">仕入先（発注のとき）</label>
+          <input id="list-supplier" type="text" maxlength="60" placeholder="例：株式会社HAKUEN" list="supplier-list">
+        </div>
+        <div class="field">
+          <label for="list-note">メモ</label>
+          <input id="list-note" type="text" maxlength="200" placeholder="例：金曜までに">
+        </div>
+        <button class="btn-accent" id="list-add" type="button" style="width:100%;padding:16px">リストに追加</button>
+      </div>
+    </section>
   </main>
 
   <!-- ===== 下部タブ ===== -->
@@ -104,6 +154,10 @@
     <button class="tabbtn" data-tab="purchase" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.4-2 1.4-2-1.4L10 21l-2-1.4L6 21z"/><path d="M9 8h6M9 12h6"/></svg>
       <span>仕入れ</span>
+    </button>
+    <button class="tabbtn" data-tab="list" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6l1 1 2-2"/><path d="M3.5 12l1 1 2-2"/><path d="M3.5 18l1 1 2-2"/></svg>
+      <span>リスト</span>
     </button>
   </nav>
 </div>
@@ -244,6 +298,8 @@
 
 <!-- 仕入先の候補（品目マスタと過去の仕入れから app.js が流し込む） -->
 <datalist id="supplier-list"></datalist>
+<!-- 品目の候補（品目マスタから app.js が流し込む。リスト追加フォーム用） -->
+<datalist id="item-list"></datalist>
 
 <div id="toast" class="toast"></div>
 
