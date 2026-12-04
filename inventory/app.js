@@ -708,7 +708,7 @@ async function handlePhotoFile(file) {
     });
     invokePromise.catch(() => { /* タイムアウト後に遅れて失敗しても無視する */ });
     const timeoutPromise = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("読み取りがタイムアウトしました（60秒）。通信環境を確認して、もう一度お試しください")), 60000));
+      setTimeout(() => reject(new Error("読み取りがタイムアウトしました。混み合っている場合があります。少し待って、もう一度お試しください")), 170000));
     const { data, error } = await Promise.race([invokePromise, timeoutPromise]);
     if (error) {
       // 関数の応答ボディ（{ error: ... }）が取れればそちらを優先する
