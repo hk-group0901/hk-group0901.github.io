@@ -4,6 +4,8 @@
 - 在庫 / 発注 / 棚卸し / 履歴 / 仕入れ / リスト の6タブ
 - リストタブは日付ごとの「発注・買い出しリスト」（order_list_items）。
   スタッフが LINE に書かなくて済むよう、アプリ内で共有・完了チェックできる
+- 定期便（REGULAR_ORDERS：金曜の辛麺スープ2ケース等）は、対象曜日のリストに
+  下書きとして自動追加される。余る週は削除・数量調整して使う前提
 - 仕入れは写真（納品書・領収書）を Edge Function 経由で AI 読み取りして登録
 - 仕入れ登録時、品目に紐づいた明細行は在庫へ自動加算（行ごとに「在庫に足す」ON/OFF 可）
   仕入れを削除すると、加算した分は在庫から差し戻される（0未満にはならない）
@@ -38,6 +40,15 @@ let orderList = [];   // order_list_items（リストタブで表示中の日付
 let listDate = null;  // リストタブの表示日 'YYYY-MM-DD'（初期値は今日）
 let listKind = "order"; // リスト追加フォームの種別 'order' | 'shopping'
 let todayOrderItemIds = new Set(); // 今日のリストに発注として入っている品目id（発注タブの「追加済み」判定用）
+let regularEnsuredDates = new Set(); // 定期便の自動追加を確認済みの日付（同一セッション内の二重追加・削除直後の再追加を防ぐ）
+
+// 定期便：対象曜日に、その日のリストへ下書きとして自動追加する定義。
+// 固定発注ではなく「下書き」なので、余っている週は数量変更（削除→追加し直し）や
+// 削除で調整できる。対象を増やすときはここに行を足す。
+// weekday は JS の getDay() と同じ番号（0=日, 1=月, ..., 5=金, 6=土）。
+const REGULAR_ORDERS = [
+  { itemName: "辛麺スープ", qty: 2, weekday: 5, kind: "order", note: "定期便" } // 毎週金曜、株式会社HAKUEN から2ケース
+];
 
 // ---------- ユーティリティ ----------
 const $ = (id) => document.getElementById(id);
@@ -150,15 +161,84 @@ function renderItemList() {
 }
 
 // ---------- 発注・買い出しリスト ----------
+// 定期便の自動追加判定（純粋関数）
+// dateStr: 対象日 'YYYY-MM-DD'、today: 今日 'YYYY-MM-DD'、rows: その日の既存行、
+// item: 品目マスタの対象品目（無ければ null）、rule: REGULAR_ORDERS の1件。
+// 追加すべきなら insert 用の行オブジェクト、不要なら null を返す。
+// - 過去の日には追加しない（'YYYY-MM-DD' の文字列比較で判定できる）
+// - 対象曜日でなければ追加しない
+// - その日に同じ品目の行が既にあれば（完了済みでも）追加しない
+function regularOrderRow(dateStr, today, rows, item, rule) {
+  if (!item || !rule) return null;
+  if (dateStr < today) return null;
+  if (new Date(dateStr + "T00:00:00").getDay() !== rule.weekday) return null;
+  if ((rows || []).some((r) => r.item_id === item.id)) return null;
+  return {
+    list_date: dateStr,
+    item_id: item.id,
+    name: item.name,
+    qty: rule.qty,
+    unit: item.unit || null,
+    kind: rule.kind || "order",
+    supplier: item.supplier || null,
+    note: rule.note || null
+  };
+}
+
+// 定期便の下書きを、その日のリストに無ければ自動で1行追加する。
+// 判定はリスト読み込みのタイミングで、同一セッションでは日付ごとに1回だけ。
+// （削除した下書きが同じセッションの再読み込みで即座に戻らないようにするため。
+//   別端末・再起動時は DB の状態で改めて判定される。）
+// 追加直前に対象日の行を取り直して重複を確認するので、複数端末・複数回の
+// 読み込みでも重複しにくい。付随処理なので失敗しても例外は投げない。
+// 戻り値：1行でも追加したら true
+async function ensureRegularOrders(date) {
+  if (!date || regularEnsuredDates.has(date)) return false;
+  if (date < todayStr()) { regularEnsuredDates.add(date); return false; }
+  if (!items.length) return false; // 品目未読み込みのうちは判定せず、次回に回す
+  regularEnsuredDates.add(date);
+  let added = false;
+  try {
+    for (const rule of REGULAR_ORDERS) {
+      const item = items.find((it) => it.name === rule.itemName);
+      if (!item) continue; // 品目マスタに無ければ何もしない
+      // 追加直前に最新状態を取り直して重複を確認する
+      const { data, error } = await sb.from("order_list_items")
+        .select("id, item_id").eq("list_date", date);
+      if (error) { console.error("定期便の重複確認に失敗:", error); continue; }
+      const row = regularOrderRow(date, todayStr(), data || [], item, rule);
+      if (!row) continue;
+      const { error: iErr } = await sb.from("order_list_items").insert(row);
+      if (iErr) { console.error("定期便の自動追加に失敗:", iErr); continue; }
+      added = true;
+    }
+  } catch (e) {
+    console.error("定期便の自動追加に失敗:", e);
+  }
+  return added;
+}
+
 async function loadList() {
   if (!listDate) listDate = todayStr();
+  const date = listDate;
   const { data, error } = await sb.from("order_list_items")
-    .select("*").eq("list_date", listDate)
+    .select("*").eq("list_date", date)
     .order("created_at", { ascending: true });
   if (error) { toast("リストの読み込みに失敗しました：" + error.message); orderList = []; return; }
   orderList = data || [];
   // 表示日が今日なら、発注タブの「追加済み」判定も手元の行から合わせておく
-  if (listDate === todayStr()) syncTodayOrderIds();
+  if (date === todayStr()) syncTodayOrderIds();
+  // 定期便（金曜の辛麺スープ等）の下書きを自動追加する。追加したら取り直す
+  if (await ensureRegularOrders(date)) {
+    const { data: fresh } = await sb.from("order_list_items")
+      .select("*").eq("list_date", date)
+      .order("created_at", { ascending: true });
+    // 取得中に表示日が切り替わっていたら、手元の行は差し替えない
+    if (fresh && listDate === date) {
+      orderList = fresh;
+      if (date === todayStr()) syncTodayOrderIds();
+    }
+  }
 }
 function syncTodayOrderIds() {
   todayOrderItemIds = new Set(
