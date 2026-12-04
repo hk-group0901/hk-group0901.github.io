@@ -260,13 +260,14 @@ const { error } = await sb.from("shift_requests").insert(rows);
 return error;
 },
 async deleteMyRequestsForDate(staffId, dateStr) {
-// 提出済みの希望の取り消し：自分のその日分をすべて削除する
+// 提出済みの希望の取り消し：自分のその日分のうち、未確定（pending）の
+// ものだけを削除する。承認済み等の希望は取り消しで消えないようにする
 // （RLS requests_delete_own で自分の分のみ削除可）。
 if (DEMO) {
-demoDB.shift_requests = demoDB.shift_requests.filter((r) =>!(r.staff_id === staffId && r.date === dateStr));
+demoDB.shift_requests = demoDB.shift_requests.filter((r) =>!(r.staff_id === staffId && r.date === dateStr && r.status === "pending"));
 saveDemo(); return null;
 }
-const { error } = await sb.from("shift_requests").delete().eq("staff_id", staffId).eq("date", dateStr);
+const { error } = await sb.from("shift_requests").delete().eq("staff_id", staffId).eq("date", dateStr).eq("status", "pending");
 return error;
 },
 async listNotifications(staffId) {
@@ -522,6 +523,9 @@ ME = await DB.staffByAuthUser(data.user.id);
 if (!ME) { toast("スタッフ登録が見つかりません。神坂さんに連絡してね"); return;}
 }
 await enterApp();
+// セッション復元時だけでなく、通常のログイン成功時もプッシュ購読の
+// 初期化（バナー表示・購読の取り直し）を行う。
+setupPushUI();
 toast("ログインしました");
 } catch (err) {
 toast("ログインできませんでした。入力を確認してね");
@@ -1526,8 +1530,11 @@ const tags = ["lunch", "dinner", "late"]
 .map((b) => `<span class="tag ${b}">${BAND[b].label}</span>`).join("");
 const sel = reqState.selected.has(ds)? " selected": "";
 const dowCls = date.getDay() === 0? " sun": date.getDay() === 6? " sat": "";
-return `<button class="cal-day${closed? " closed": ""}${sel}${dowCls}" data-date="${ds}" ${closed? "disabled": ""}>
-<span class="dnum">${d}</span>${closed? '<span class="tag">定休日</span>': tags}</button>`;
+// 火曜は定休日だが、祝日絡み・年末年始などの例外営業があり得るため、
+// 一律に disabled にはせず希望を出せるようにする（定休日であることは
+// 「定休日」タグと薄い色で分かる表示にする）。
+return `<button class="cal-day${closed? " closed": ""}${sel}${dowCls}" data-date="${ds}">
+<span class="dnum">${d}</span>${tags}${closed? '<span class="tag">定休日</span>': ""}</button>`;
 }, async (ds) => {
 // 提出済み（pending）の日をタップしたら、取り消し確認を出す
 const dayPending = myReqs.filter((r) => r.date === ds && r.status === "pending");
@@ -1607,7 +1614,7 @@ prevReqs.forEach((r) => {
 const day = Number(r.date.slice(8));
 const nd = new Date(reqState.y, reqState.m, day);
 if (nd.getMonth()!== reqState.m) return;
-if (nd.getDay() === CFG.SHOP.closedWeekday) return;
+// 火曜（定休日）も例外営業があり得るため、前月コピーでも除外しない
 const ds = fmtDate(nd);
 if (!dup.has(ds + "|" + r.band)) rows.push({ id: uid(), staff_id: ME.id, date: ds, band: r.band, status: "pending", created_at: new Date().toISOString()});
 });
@@ -1803,20 +1810,60 @@ return total;
 }
 // 所得税の計算（国税庁「電算機計算の特例」・月額・甲欄に準拠）
 // 社会保険料等を控除した月額を年額換算し、給与所得控除・基礎控除・
-// 扶養控除を差し引いて税率を適用、12で割って復興特別所得税を加算する。
+// 扶養控除を差し引いて税率を適用、12で割って復興特別所得税等を加算する。
 // 課税所得が0以下なら所得税は0（＝かからない金額では引かない）。
-// ★給料ソフトの月額表とは数百円ずれる場合があります。年末調整で精算される前提です。
-function estimateIncomeTax(gross, socialAndEmp, dependents) {
+// ★給料ソフトの月額表とは数百円ずれる場合があります。
+// ★これは概算であり、最終的には年末調整で精算されます。
+//
+// 税制改正への対応（給与所得控除の最低保障額と基礎控除の引き上げ）:
+//   適用する税制は「対象月」ではなく「支給日（対象月の翌月15日＝config の
+//   PAYROLL.payDay）」の属する年分で切り替える。
+//   - 支給が2025年12月まで : 令和7年分まで（改正前）
+//       給与所得控除の最低 55万円（40%帯あり）、基礎控除 48万円
+//   - 支給が2026年1月〜12月 : 令和8年分
+//       給与所得控除の最低 65万円、基礎控除 58万円
+//   - 支給が2027年1月以降 : 令和9年分
+//       給与所得控除の最低 69万円、基礎控除 62万円
+//   出典：国税庁「令和8年分 源泉徴収税額表」「令和9年分 源泉徴収税額表」
+//   および電算機計算の特例（月額換算）の給与所得控除・基礎控除の金額。
+//   扶養控除 38万円/人、速算表、×1.021（復興特別所得税＋防衛特別所得税で
+//   合計2.1%）は各年分とも不変。
+// 引数 y, m は対象月（m は 0 始まり）。支給年月は m=12月分なら翌年1月。
+function estimateIncomeTax(gross, socialAndEmp, dependents, y, m) {
 const S = Math.max(0, gross - socialAndEmp);
 const A = S * 12;
-let C;
+// 支給年月（対象月の翌月）。m=11（12月分）は翌年1月支給になる。
+const payY = m === 11? y + 1: y;
+const payM = m === 11? 1: m + 2; // 1始まりの支給月
+const payKey = payY * 100 + payM;
+let C, basicDeduction;
+if (payKey <= 202512) {
+// 令和7年分まで（改正前）
 if (A <= 1625000) C = 550000;
 else if (A <= 1800000) C = A * 0.4 - 100000;
 else if (A <= 3600000) C = A * 0.3 + 80000;
 else if (A <= 6600000) C = A * 0.2 + 440000;
 else if (A <= 8500000) C = A * 0.1 + 1100000;
 else C = 1950000;
-let T = A - C - 480000 - 380000 * (dependents || 0);
+basicDeduction = 480000;
+} else if (payKey <= 202612) {
+// 令和8年分（支給が2026年1月〜12月）
+if (A <= 1900000) C = 650000;
+else if (A <= 3600000) C = A * 0.3 + 80000;
+else if (A <= 6600000) C = A * 0.2 + 440000;
+else if (A <= 8500000) C = A * 0.1 + 1100000;
+else C = 1950000;
+basicDeduction = 580000;
+} else {
+// 令和9年分以降（支給が2027年1月〜）：給与所得控除の最低保障額だけ変更
+if (A <= 1900000) C = 690000;
+else if (A <= 3600000) C = A * 0.3 + 80000;
+else if (A <= 6600000) C = A * 0.2 + 440000;
+else if (A <= 8500000) C = A * 0.1 + 1100000;
+else C = 1950000;
+basicDeduction = 620000;
+}
+let T = A - C - basicDeduction - 380000 * (dependents || 0);
 if (T <= 0) return 0;
 T = Math.floor(T / 1000) * 1000;
 const brackets = [
@@ -1828,7 +1875,15 @@ const b = brackets.find(([lim]) => T <= lim);
 return Math.floor((T * b[1] - b[2]) * 1.021 / 12);
 }
 async function computePayroll(staff, y, m) {
-const records = await DB.myAttendanceMonth(staff.id, y, m);
+// 週40時間超の判定のため、打刻は「前月末の最大6日分」まで広げて取る
+// （月初の週が前月から続いている場合に、前月分を含めて週集計するため）。
+// 当月の実績（workMin・days 等）は従来どおり当月分だけで集計する。
+const monthStart = fmtDate(new Date(y, m, 1));
+const monthEnd = fmtDate(new Date(y, m + 1, 0));
+const extFrom = fmtDate(new Date(y, m, 1 - 6));
+const extRecords = (await DB.myAttendanceSince(staff.id, extFrom))
+.filter((r) => r.date <= monthEnd);
+const records = extRecords.filter((r) => r.date >= monthStart);
 // 退勤打刻がない日は給与計算に入らない（segmentsOf が空を返す）ため、
 // 警告表示用に日付を集める。社員は出勤タップのみで退勤不要なので対象外。
 const openRecords = staff.pay_type === "salary"? []:
@@ -1838,31 +1893,45 @@ records.filter((r) => r.clock_in &&!r.clock_out).map((r) => r.date);
 const invalidRecords = staff.pay_type === "salary"? []:
 records.filter((r) => r.clock_in && r.clock_out && new Date(r.clock_out) < new Date(r.clock_in)).map((r) => r.date);
 let workMin = 0, nightMin = 0, otMin = 0, days = 0, weekOtMin = 0;
-const dayList = []; // 週40時間超の判定用 { date, work, dayOt }
-records.forEach((rec) => {
+const dayList = []; // 週40時間超の判定用 { date, work, dayOt, inMonth }（前月分も含む）
+extRecords.forEach((rec) => {
 const segs = segmentsOf(rec);
 if (!segs.length) return;
-days++;
 let w = segs.reduce((a, [s, e]) => a + (e - s) / 60000, 0);
 if (w < 0) w = 0; // 時刻異常は 0 に clamp（日付は invalidRecords で警告）
+const dayOt = Math.max(0, w - 480);
+const inMonth = rec.date >= monthStart;
+if (inMonth) {
+days++;
 workMin += w;
 nightMin += nightMinutes(segs);
-const dayOt = Math.max(0, w - 480);
 otMin += dayOt;
-dayList.push({ date: rec.date, work: w, dayOt });
+}
+dayList.push({ date: rec.date, work: w, dayOt, inMonth });
 });
-// 週40時間超の割増：日曜始まりの週ごとに集計し、
-// （週の労働分 − その週の日次OT分）が 2400分（40時間）を超えた分を週OTとする。
+// 週40時間超の割増：日曜始まりの週ごとに、日付順に日を処理しながら
+// 「日次OTを除いた週累計」が 2400分（40時間）を超えた分を、その日の
+// 週OTとして数える（日次OTとの二重取り防止は従来と同じ考え方）。
+// 月またぎの週では、前月分の日は週累計にだけ効かせ、週OTとして
+// 当月に数えるのは当月分の日に帰属する分だけにする。
 const weekMap = new Map();
 dayList.forEach((d) => {
 const dt = new Date(d.date + "T00:00:00");
 const sunday = new Date(dt); sunday.setDate(dt.getDate() - dt.getDay());
 const key = fmtDate(sunday);
-const wk = weekMap.get(key) || { work: 0, dayOt: 0 };
-wk.work += d.work; wk.dayOt += d.dayOt;
-weekMap.set(key, wk);
+if (!weekMap.has(key)) weekMap.set(key, []);
+weekMap.get(key).push(d);
 });
-weekMap.forEach((wk) => { weekOtMin += Math.max(0, (wk.work - wk.dayOt) - 2400); });
+weekMap.forEach((list) => {
+list.sort((a, b) => (a.date < b.date? -1: 1));
+let cum = 0; // 日次OTを除いた週累計
+list.forEach((d) => {
+const before = cum;
+cum += d.work - d.dayOt;
+const excess = Math.max(0, cum - 2400) - Math.max(0, before - 2400);
+if (d.inMonth) weekOtMin += excess;
+});
+});
 // 辛麺屋出勤手当（cross_allowance が設定されたスタッフのみ：柳村・島本）：
 // 基本BAR勤務のため、辛麺屋に出勤した日は1日あたり cross_allowance 円を
 // 所定時間外賃金として支給する。日数は「その月に打刻（出勤タップ）の記録が
@@ -1947,7 +2016,7 @@ pension = insRound(gross * PR.pensionRate);
 child = insRound(gross * PR.childSupportRate);
 }
 const emp = staff.employment_insurance_enrolled? insRound(gross * PR.employmentInsuranceRate): 0;
-const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0);
+const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0, y, m);
 const deductions = [
 { label: "健康保険料", amount: health},
 { label: "厚生年金", amount: pension},
@@ -1959,7 +2028,9 @@ const deductions = [
 ];
 const dedTotal = deductions.reduce((a, d) => a + d.amount, 0);
 return {
-days, workMin, otMin, weekOtMin, earnings, gross, deductions, dedTotal, openRecords, invalidRecords,
+// 社員（月給制）は退勤打刻がないため days は 0 になる。労働日数としては
+// 辛麺屋出勤手当の日数（crossDays＝打刻した日数）を返す。
+days: isSalary? crossDays: days, workMin, otMin, weekOtMin, earnings, gross, deductions, dedTotal, openRecords, invalidRecords,
 wage, nightIncluded, quotaState, monthSales,
 crossDays, crossRate, crossPay, payType: isSalary? "salary": "hourly",
 net: gross - dedTotal,
@@ -1994,18 +2065,47 @@ nightMin += Math.max(0, Math.min(en, 1740) - Math.max(st, 1320));
 perDay.set(s.date, (perDay.get(s.date) || 0) + (en - st));
 });
 perDay.forEach((mins) => { otMin += Math.max(0, mins - 480); });
-// 週40時間超OT（本計算 computePayroll と同じ論理：日曜始まりの週で集計）
+// 週40時間超OT（本計算 computePayroll と同じ論理）：月初の週が前月から
+// 続く場合に備え、前月末の最大6日分のシフトも週集計に含める。
+// 前月分は週累計にだけ効かせ、週OTとして数えるのは当月分だけ。
+const monthStartE = fmtDate(new Date(y, m, 1));
+const extFromE = fmtDate(new Date(y, m, 1 - 6));
+const prevDt = new Date(y, m - 1, 1);
+let prevShifts = (await DB.listShifts(prevDt.getFullYear(), prevDt.getMonth()))
+.filter((s) => s.staff_id === staff.id && s.date >= extFromE && s.date < monthStartE);
+if (!prevShifts.length) {
+const prevReqs = (await DB.myRequests(staff.id, prevDt.getFullYear(), prevDt.getMonth()))
+.filter((r) => r.status!== "rejected" && r.date >= extFromE && r.date < monthStartE);
+prevShifts = prevReqs.map((r) => ({ staff_id: staff.id, date: r.date, band: r.band, start_time: BAND[r.band].start, end_time: BAND[r.band].end }));
+}
+const prevPerDay = new Map();
+prevShifts.forEach((s) => {
+const st = t2m(s.start_time || BAND[s.band].start);
+const en = t2m(s.end_time || BAND[s.band].end);
+if (en <= st) return;
+prevPerDay.set(s.date, (prevPerDay.get(s.date) || 0) + (en - st));
+});
 let weekOtMin = 0;
 const estWeekMap = new Map();
-perDay.forEach((mins, date) => {
+const pushEstDay = (date, mins, inMonth) => {
 const dt = new Date(date + "T00:00:00");
 const sunday = new Date(dt); sunday.setDate(dt.getDate() - dt.getDay());
 const key = fmtDate(sunday);
-const wk = estWeekMap.get(key) || { work: 0, dayOt: 0 };
-wk.work += mins; wk.dayOt += Math.max(0, mins - 480);
-estWeekMap.set(key, wk);
+if (!estWeekMap.has(key)) estWeekMap.set(key, []);
+estWeekMap.get(key).push({ date, work: mins, dayOt: Math.max(0, mins - 480), inMonth });
+};
+perDay.forEach((mins, date) => pushEstDay(date, mins, true));
+prevPerDay.forEach((mins, date) => pushEstDay(date, mins, false));
+estWeekMap.forEach((list) => {
+list.sort((a, b) => (a.date < b.date? -1: 1));
+let cum = 0; // 日次OTを除いた週累計
+list.forEach((d) => {
+const before = cum;
+cum += d.work - d.dayOt;
+const excess = Math.max(0, cum - 2400) - Math.max(0, before - 2400);
+if (d.inMonth) weekOtMin += excess;
 });
-estWeekMap.forEach((wk) => { weekOtMin += Math.max(0, (wk.work - wk.dayOt) - 2400); });
+});
 const days = perDay.size;
 let wage = staff.hourly_wage || PR.defaultHourlyWage;
 let nightIncluded =!!staff.night_included;
@@ -2030,7 +2130,7 @@ const health = siEnrolled? insRound(gross * PR.healthInsuranceRate): 0;
 const pension = siEnrolled? insRound(gross * PR.pensionRate): 0;
 const child = siEnrolled? insRound(gross * PR.childSupportRate): 0;
 const emp = staff.employment_insurance_enrolled? insRound(gross * PR.employmentInsuranceRate): 0;
-const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0);
+const tax = estimateIncomeTax(gross - (staff.transport_allowance || 0), health + pension + child + emp, staff.dependents || 0, y, m);
 const ded = health + pension + child + emp + tax
 + (staff.advance_payment || 0) + (staff.resident_tax || 0);
 return { gross, net: gross - ded };
@@ -2091,7 +2191,7 @@ return;
 }
 $("pay-attendance").innerHTML =
 row("労働期間", p.period) + row("労働日数", `${p.days}日`) +
-row("労働時間", fmtHM(p.workMin)) + row("所定時間外労働", fmtHM(p.otMin));
+row("労働時間", fmtHM(p.workMin)) + row("所定時間外労働", fmtHM(p.otMin + p.weekOtMin));
 $("pay-earnings").innerHTML =
 p.earnings.map((e) => row(e.label, fmtYen(e.amount))).join("") +
 `<tr class="total"><td>支給合計</td><td class="num">${fmtYen(p.gross)}</td></tr>`;
@@ -2119,7 +2219,7 @@ const L = [];
 L.push(`給料支払明細書（${payState.y}年${payState.m + 1}月分）`);
 L.push(`${ME.name} 殿`);
 L.push("");
-L.push(`労働期間：${p.period}／労働日数：${p.days}日／労働時間：${fmtHM(p.workMin)}／所定時間外労働：${fmtHM(p.otMin)}`);
+L.push(`労働期間：${p.period}／労働日数：${p.days}日／労働時間：${p.payType === "salary"? "—": fmtHM(p.workMin)}／所定時間外労働：${p.payType === "salary"? "—": fmtHM(p.otMin + p.weekOtMin)}`);
 L.push("");
 p.earnings.forEach((e) => L.push(`${e.label}：${fmtYen(e.amount)}`));
 L.push(`支給合計：${fmtYen(p.gross)}`);
@@ -2174,7 +2274,7 @@ h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8
 <h2>勤怠</h2>
 <table>
 <tr><th>労働期間</th><td>${p.period}</td><th>労働日数</th><td>${p.days}日</td></tr>
-<tr><th>労働時間</th><td>${fmtHM(p.workMin)}</td><th>所定時間外労働</th><td>${fmtHM(p.otMin)}</td></tr>
+<tr><th>労働時間</th><td>${fmtHM(p.workMin)}</td><th>所定時間外労働</th><td>${fmtHM(p.otMin + p.weekOtMin)}</td></tr>
 </table>
 <h2>支給額</h2>
 <table>${trs(p.earnings, "支給合計", p.gross)}</table>
@@ -2378,6 +2478,10 @@ const admState = { y: bizDay().getFullYear(), m: bizDay().getMonth(),
 day: bizDate(), editDate: bizDate(), payDetailId: null};
 let admPayrolls = []; // {staff, p} 給与一覧の計算結果（CSV・コピー用に保持）
 const IS_ADMIN = () =>!!ME && ME.role === "admin";
+// 神坂さん本人（ログイン中の管理者）の行は、給与アプリ（hk-payroll）の
+// isOwnerRow と同じ基準で、給与一覧・CSV の対象から除外する
+// （本人は従業員扱いではないため）。
+const isOwnerRow = (s) =>!DEMO &&!!ME && s.id === ME.id;
 
 async function renderAdmin() {
 if (!IS_ADMIN()) return;
@@ -2698,6 +2802,7 @@ async function renderAdminPayrolls() {
 const { y, m} = admState;
 admPayrolls = [];
 for (const s of STAFF) {
+if (isOwnerRow(s)) continue; // 神坂さん本人は給与一覧の対象外
 const p = await computePayroll(s, y, m);
 // 打刻実績がまだ無い月は、確定シフトからの概算も出す（管理者用）。
 // 社員（月給制）と管理者本人は概算の対象外。CSV・コピー出力は従来どおり
@@ -2765,7 +2870,7 @@ $("adm-pay-detail").innerHTML = `
 <div class="amount">${fmtYen(p.net)}</div>
 </div>
 <div class="card"><h2>勤怠</h2><table class="pay-table">
-${row("労働期間", p.period) + row("労働日数", `${p.days}日`) + row("労働時間", fmtHM(p.workMin)) + row("所定時間外労働", fmtHM(p.otMin))}
+${row("労働期間", p.period) + row("労働日数", `${p.days}日`) + row("労働時間", p.payType === "salary"? "—": fmtHM(p.workMin)) + row("所定時間外労働", p.payType === "salary"? "—": fmtHM(p.otMin + p.weekOtMin))}
 </table></div>
 <div class="card"><h2>支給額</h2><table class="pay-table">
 ${p.earnings.map((e) => row(e.label, fmtYen(e.amount))).join("")}
@@ -2789,7 +2894,7 @@ const earn = (label) => { const e = p.earnings.find((x) => x.label === label); r
 const known = ["基本給", "役職手当", "深夜手当", "みなし残業", "交通費", "ドリンクバック", "所定時間外賃金"];
 const other = p.earnings.filter((e) =>!known.includes(e.label)).reduce((a, e) => a + e.amount, 0);
 const ded = (label) => { const d = p.deductions.find((x) => x.label === label); return d? d.amount: 0;};
-return [s.name, p.days, fmtHM(p.workMin), fmtHM(p.otMin),
+return [s.name, p.days, p.payType === "salary"? "—": fmtHM(p.workMin), p.payType === "salary"? "—": fmtHM(p.otMin + p.weekOtMin),
 earn("基本給"), earn("役職手当"), earn("深夜手当"), earn("みなし残業"),
 earn("交通費"), earn("ドリンクバック"), earn("所定時間外賃金"), other, p.gross,
 ded("健康保険料"), ded("厚生年金"), ded("雇用保険料"), ded("所得税"),
@@ -2798,14 +2903,15 @@ ded("子ども・子育て支援金"), ded("前払金"), ded("住民税"), p.ded
 function buildPayrollCsv() {
 const escCsv = (v) => { const t = String(v); return /[",\n]/.test(t)? `"${t.replace(/"/g, '""')}"`: t;};
 const lines = [PAYROLL_CSV_COLS.join(",")];
-admPayrolls.forEach(({ staff: s, p}) => lines.push(payrollCsvRow(s, p).map(escCsv).join(",")));
+admPayrolls.filter(({ staff: s }) =>!isOwnerRow(s))
+.forEach(({ staff: s, p}) => lines.push(payrollCsvRow(s, p).map(escCsv).join(",")));
 return lines.join("\r\n");
 }
 function payrollAllText() {
 const L = [`給与データ（${admState.y}年${admState.m + 1}月分）`, "株式会社H&Kグループ", ""];
 admPayrolls.forEach(({ staff: s, p}) => {
 L.push(`■ ${s.name}`);
-L.push(`労働日数：${p.days}日／労働時間：${fmtHM(p.workMin)}／所定時間外労働：${fmtHM(p.otMin)}`);
+L.push(`労働日数：${p.days}日／労働時間：${p.payType === "salary"? "—": fmtHM(p.workMin)}／所定時間外労働：${p.payType === "salary"? "—": fmtHM(p.otMin + p.weekOtMin)}`);
 p.earnings.forEach((e) => L.push(`${e.label}：${fmtYen(e.amount)}`));
 L.push(`支給合計：${fmtYen(p.gross)}`);
 p.deductions.forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
