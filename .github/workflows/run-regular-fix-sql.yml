@@ -1,0 +1,76 @@
+name: Run regular-order fix SQL
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write SQL file
+        run: |
+          cat > regular-fix-schema.sql <<'EOF_REGFIX_SQL'
+          -- ============================================================
+          -- 辛麺屋 物語 在庫管理アプリ：定期便まわりの堅牢化
+          -- 対象：Supabase プロジェクト karamenya-staff (wdbkdwhtocbdaufxufqs)
+          -- 実行：GitHub Actions ワークフロー（Management API）または Supabase SQL Editor。
+          --       冪等（何度実行しても同じ結果）。
+          -- 内容：
+          --   (a) order_list_items に (list_date, item_id) の partial unique index
+          --       （item_id が null でない行だけ一意）。複数端末・複数回の自動追加や
+          --       手動追加が重なっても、同じ日のリストに同じ品目が二重に入らない。
+          --   (b) regular_order_skips テーブル。定期便（金曜の辛麺スープ等）の下書きを
+          --       スタッフが削除した日を記録し、その日は自動で戻らないようにする
+          --       （在庫が余っている週の調整を、別端末・再起動後も保持するため）。
+          --   アプリはログインなし（anon）運用のため、RLS と GRANT は
+          --   schema-anon-access.sql / schema-order-list.sql と同じ方針で anon に許可する。
+          -- ============================================================
+
+          -- ---------- (a) リスト行の一意制約 ----------
+          create unique index if not exists order_list_items_date_item_uidx
+            on public.order_list_items (list_date, item_id)
+            where item_id is not null;
+
+          -- ---------- (b) 定期便の削除記録 ----------
+          create table if not exists public.regular_order_skips (
+            list_date date not null,
+            item_id bigint not null references public.inventory_items(id) on delete cascade,
+            created_at timestamptz not null default now(),
+            primary key (list_date, item_id)
+          );
+
+          -- ---------- テーブル権限（GRANT が無いと RLS 以前に弾かれる） ----------
+          grant select, insert, update, delete on public.regular_order_skips to anon;
+
+          -- ---------- RLS ポリシー（anon） ----------
+          alter table public.regular_order_skips enable row level security;
+
+          drop policy if exists regular_order_skips_anon_all on public.regular_order_skips;
+          create policy regular_order_skips_anon_all on public.regular_order_skips
+            for all to anon using (true) with check (true);
+
+          -- PostgREST のスキーマキャッシュを更新
+          notify pgrst, 'reload schema';
+          EOF_REGFIX_SQL
+      - name: Run SQL via Management API
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+          sql = open("regular-fix-schema.sql", encoding="utf-8").read()
+          print("SQL result:", run_query(sql)[:500])
+          verify = run_query(
+              "select count(*) as tbl_count from information_schema.tables "
+              "where table_schema='public' and table_name='order_list_items';")
+          print("Verify:", verify)
+          print("REGULAR_FIX_SQL_DONE")
+          PYEOF
