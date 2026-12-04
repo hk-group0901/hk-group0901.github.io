@@ -5,7 +5,15 @@
 - リストタブは日付ごとの「発注・買い出しリスト」（order_list_items）。
   スタッフが LINE に書かなくて済むよう、アプリ内で共有・完了チェックできる
 - 定期便（REGULAR_ORDERS：金曜の辛麺スープ2ケース等）は、対象曜日のリストに
-  下書きとして自動追加される。余る週は削除・数量調整して使う前提
+  下書きとして自動追加される。余る週は削除・数量調整して使う前提。
+  削除した日は regular_order_skips に記録され、その日は自動で戻らない。
+  リストは (list_date, item_id) の一意制約で二重登録を防ぐ（schema-regular-fix.sql）
+- 品目の紐付け（仕入れ明細・価格変更・リスト追加）は matchItem で統一：
+  完全一致→正規化一致（表記ゆれ＋空白除去）の順で照合し、正規化で複数候補が
+  当たる場合は紐付けない
+- 価格変更の反映は、より新しい適用済みの価格変更がある品目では古い行を
+  反映しない（単価の巻き戻し防止）。仕入れ削除の在庫差し戻しは
+  stock_added の claim 方式（二重差し戻し防止）
 - 仕入れは写真（納品書・領収書）を Edge Function 経由で AI 読み取りして登録
 - 仕入れ登録時、品目に紐づいた明細行は在庫へ自動加算（行ごとに「在庫に足す」ON/OFF 可）
   仕入れを削除すると、加算した分は在庫から差し戻される（0未満にはならない）
@@ -40,6 +48,14 @@ let orderList = [];   // order_list_items（リストタブで表示中の日付
 let listDate = null;  // リストタブの表示日 'YYYY-MM-DD'（初期値は今日）
 let listKind = "order"; // リスト追加フォームの種別 'order' | 'shopping'
 let todayOrderItemIds = new Set(); // 今日のリストに発注として入っている品目id（発注タブの「追加済み」判定用）
+// 部分読み込みの失敗状態：true の間は対象タブに「読み込めませんでした＋再試行」を出す
+// （空配列の通常表示と区別し、失敗を失敗として見せるため）
+const loadErrors = { purchases: false, priceChanges: false, list: false };
+// 読み込み失敗時の共通表示（対象タブ内に差し込む）
+const loadErrorHtml = (act) => `<div class="load-error">
+  <p>読み込めませんでした。${RETRY_HINT}</p>
+  <button class="btn-accent" data-act="${act}" type="button">再試行</button>
+</div>`;
 let regularEnsuredDates = new Set(); // 定期便の自動追加を確認済みの日付（同一セッション内の二重追加・削除直後の再追加を防ぐ）
 
 // 定期便：対象曜日に、その日のリストへ下書きとして自動追加する定義。
@@ -73,12 +89,20 @@ const todayStr = () => {
   const d = new Date();
   return `${monthOf(d)}-${String(d.getDate()).padStart(2, "0")}`;
 };
-function toast(msg) {
+let toastTimer = null;
+function toast(msg, isError) {
   const t = $("toast");
   t.textContent = msg;
+  t.classList.toggle("error", !!isError);
   t.classList.add("show");
-  setTimeout(() => t.classList.remove("show"), 2600);
+  if (toastTimer) clearTimeout(toastTimer);
+  // エラーは色を変えて長めに表示する（成功・通常は従来どおり）
+  toastTimer = setTimeout(() => t.classList.remove("show"), isError ? 5200 : 2600);
 }
+// 失敗専用のトースト（赤系＋長め表示）
+function toastError(msg) { toast(msg, true); }
+// 通信系の失敗で、次に取る行動を示すための一文
+const RETRY_HINT = "通信環境を確認して、もう一度試してください。";
 // 二重送信ガード：処理中フラグ＋ボタン無効化。guardStart が false を返したら処理中。
 const submitting = {};
 function guardStart(key, btn) {
@@ -98,6 +122,17 @@ const normSearch = (s) => String(s ?? "")
   .normalize("NFKC")
   .replace(/[ぁ-ん]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
   .toLowerCase();
+// 品目名の照合用正規化：検索用に加えて空白（全角・半角スペース）も取り除く。
+// 納品書の表記ゆれ（「辛麺 スープ」と「辛麺スープ」等）を同一視するため。
+const normMatch = (s) => normSearch(s).replace(/[\s　]+/g, "");
+// 数値入力の検証：空欄は null（＝未入力として扱う）、それ以外で
+// 数値として読めない・負数のものは "invalid" を返す。正常なら数値を返す。
+function parseNumField(raw) {
+  if (raw === "" || raw === null || raw === undefined) return null;
+  const n = parseFloat(raw);
+  if (!Number.isFinite(n) || n < 0) return "invalid";
+  return n;
+}
 const sortedItems = () => [...items].sort((a, b) => {
   const ca = CAT_ORDER.indexOf(a.category), cb = CAT_ORDER.indexOf(b.category);
   if (ca !== cb) return ca - cb;
@@ -111,8 +146,8 @@ async function loadAll() {
     sb.from("inventory_items").select("*").eq("active", true).order("sort_order", { ascending: true }),
     sb.from("stock_events").select("*, inventory_items(name, unit)").order("created_at", { ascending: false }).limit(eventsLimit)
   ]);
-  if (ri.error) { toast("品目の読み込みに失敗しました：" + ri.error.message); throw ri.error; }
-  if (re.error) { toast("履歴の読み込みに失敗しました：" + re.error.message); throw re.error; }
+  if (ri.error) { toastError("品目の読み込みに失敗しました。" + RETRY_HINT); throw ri.error; }
+  if (re.error) { toastError("履歴の読み込みに失敗しました。" + RETRY_HINT); throw re.error; }
   items = ri.data || [];
   events = re.data || [];
   eventsHasMore = events.length >= eventsLimit;
@@ -199,9 +234,14 @@ async function ensureRegularOrders(date) {
   regularEnsuredDates.add(date);
   let added = false;
   try {
+    // スタッフが削除して調整した日は、定期便を戻さない（regular_order_skips を確認）
+    const { data: skipRows } = await sb.from("regular_order_skips")
+      .select("item_id").eq("list_date", date);
+    const skipItemIds = new Set((skipRows || []).map((r) => r.item_id));
     for (const rule of REGULAR_ORDERS) {
-      const item = items.find((it) => it.name === rule.itemName);
+      const item = matchItem(rule.itemName);
       if (!item) continue; // 品目マスタに無ければ何もしない
+      if (skipItemIds.has(item.id)) continue; // 削除済みの日は追加しない
       // 追加直前に最新状態を取り直して重複を確認する
       const { data, error } = await sb.from("order_list_items")
         .select("id, item_id").eq("list_date", date);
@@ -209,7 +249,11 @@ async function ensureRegularOrders(date) {
       const row = regularOrderRow(date, todayStr(), data || [], item, rule);
       if (!row) continue;
       const { error: iErr } = await sb.from("order_list_items").insert(row);
-      if (iErr) { console.error("定期便の自動追加に失敗:", iErr); continue; }
+      if (iErr) {
+        // (list_date, item_id) の一意制約違反は、他端末が先に追加しただけなので正常扱い
+        if (iErr.code === "23505") { added = true; continue; }
+        console.error("定期便の自動追加に失敗:", iErr); continue;
+      }
       added = true;
     }
   } catch (e) {
@@ -218,13 +262,42 @@ async function ensureRegularOrders(date) {
   return added;
 }
 
+// その行が定期便の下書きかどうか（対象曜日＋対象品目で判定する）
+function isRegularOrderRow(row, dateStr) {
+  if (!row || row.item_id === null || row.item_id === undefined) return false;
+  const wd = new Date((dateStr || todayStr()) + "T00:00:00").getDay();
+  return REGULAR_ORDERS.some((rule) => {
+    if (rule.weekday !== wd) return false;
+    const item = matchItem(rule.itemName);
+    return item && item.id === row.item_id;
+  });
+}
+// 定期便行の削除を記録する（その日はもう自動で戻らないようにする）。失敗しても削除自体は止めない。
+async function recordRegularSkip(dateStr, itemId) {
+  try {
+    const { error } = await sb.from("regular_order_skips")
+      .upsert({ list_date: dateStr, item_id: itemId },
+        { onConflict: "list_date,item_id", ignoreDuplicates: true });
+    if (error) console.error("定期便の削除記録に失敗:", error);
+  } catch (e) {
+    console.error("定期便の削除記録に失敗:", e);
+  }
+}
+
 async function loadList() {
   if (!listDate) listDate = todayStr();
   const date = listDate;
   const { data, error } = await sb.from("order_list_items")
     .select("*").eq("list_date", date)
     .order("created_at", { ascending: true });
-  if (error) { toast("リストの読み込みに失敗しました：" + error.message); orderList = []; return; }
+  if (error) {
+    // 空表示でごまかさず、失敗として再試行ボタンを出す
+    console.error("リストの読み込みに失敗:", error);
+    loadErrors.list = true;
+    orderList = [];
+    return;
+  }
+  loadErrors.list = false;
   orderList = data || [];
   // 表示日が今日なら、発注タブの「追加済み」判定も手元の行から合わせておく
   if (date === todayStr()) syncTodayOrderIds();
@@ -258,7 +331,7 @@ async function loadTodayOrderIds() {
 // 仕入れ明細とリスト行の照合（純粋関数）
 // rows: リスト行 [{id, item_id, name, done}], lines: 仕入れ明細 [{item_id, name}]
 // - 明細に item_id があれば item_id 一致でのみ照合する
-// - item_id が無い明細は、品目名の完全一致（検索と同じ正規化）で照合する
+// - item_id が無い明細は、品目名の照合用正規化（normMatch）での一致で照合する
 // - 完了済み（done）の行は対象外。同じ行が複数明細に当たっても1回だけ返す
 function matchListRows(rows, lines) {
   const matched = [];
@@ -268,7 +341,7 @@ function matchListRows(rows, lines) {
       if (r.done || seen.has(r.id)) continue;
       const hit = (l.item_id !== null && l.item_id !== undefined)
         ? r.item_id === l.item_id
-        : normSearch(r.name) === normSearch(l.name);
+        : normMatch(r.name) === normMatch(l.name);
       if (hit) { seen.add(r.id); matched.push(r); }
     }
   }
@@ -305,7 +378,7 @@ async function loadMoreHistory(btn) {
     const { data, error } = await sb.from("stock_events")
       .select("*, inventory_items(name, unit)")
       .order("created_at", { ascending: false }).limit(eventsLimit);
-    if (error) { toast("履歴の読み込みに失敗しました：" + error.message); return; }
+    if (error) { toastError("履歴の読み込みに失敗しました。" + RETRY_HINT); return; }
     events = data || [];
     eventsHasMore = events.length >= eventsLimit;
     renderHistory();
@@ -325,7 +398,7 @@ async function callStockRpc(item, type, params, note) {
   if (params.delta !== undefined) args.p_delta = params.delta;
   if (params.setQty !== undefined) args.p_set_qty = params.setQty;
   const { data, error } = await sb.rpc("apply_stock_change", args);
-  if (error) { toast("在庫の更新に失敗しました：" + error.message); return null; }
+  if (error) { toastError("在庫の更新に失敗しました。" + RETRY_HINT); return null; }
   const after = num(data);
   item.stock_qty = after;
   return after;
@@ -483,6 +556,12 @@ function renderList() {
   if (!label) return;
   const d = new Date((listDate || todayStr()) + "T00:00:00");
   label.textContent = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）`;
+  if (loadErrors.list) {
+    const clearBtn = $("list-clear-done");
+    if (clearBtn) clearBtn.style.display = "none";
+    $("list-groups").innerHTML = loadErrorHtml("retry-list");
+    return;
+  }
   const clearBtn = $("list-clear-done");
   if (clearBtn) clearBtn.style.display = orderList.some((r) => r.done) ? "" : "none";
   const rowHtml = (r) => {
@@ -494,7 +573,7 @@ function renderList() {
       ? `<span class="list-qty">${fmtQty(r.qty)}${esc(r.unit || "")}</span>` : "";
     return `<div class="list-row${r.done ? " done" : ""}">
       <input type="checkbox" class="list-check" data-act="list-toggle" data-id="${r.id}" ${r.done ? "checked" : ""}>
-      <div class="list-main">
+      <div class="list-main" data-act="list-toggle-row" data-id="${r.id}">
         <div class="list-name">${esc(r.name)}${qtyText}</div>
         ${meta.length ? `<div class="list-meta">${meta.join(" ・ ")}</div>` : ""}
       </div>
@@ -566,14 +645,16 @@ async function toggleListDone(row, checked) {
   const { error } = await sb.from("order_list_items")
     .update({ done: checked, done_at: checked ? new Date().toISOString() : null })
     .eq("id", row.id);
-  if (error) { toast("更新に失敗しました：" + error.message); renderList(); return; }
+  if (error) { toastError("更新に失敗しました。" + RETRY_HINT); renderList(); return; }
   row.done = checked;
   row.done_at = checked ? new Date().toISOString() : null;
   renderList();
 }
 async function deleteListRow(row) {
   const { error } = await sb.from("order_list_items").delete().eq("id", row.id);
-  if (error) { toast("削除に失敗しました：" + error.message); return; }
+  if (error) { toastError("削除に失敗しました：" + error.message + "。" + RETRY_HINT); return; }
+  // 定期便の下書きを消した日は、削除したことを記録して自動で戻らないようにする
+  if (isRegularOrderRow(row, listDate)) await recordRegularSkip(listDate, row.item_id);
   if (listDate === todayStr()) syncTodayOrderIdsFromDelete(row);
   await loadList();
   renderList();
@@ -589,9 +670,13 @@ function syncTodayOrderIdsFromDelete(row) {
 async function clearDoneList(btn) {
   if (!guardStart("list-clear", btn)) return;
   try {
+    // 完了した定期便行も消える場合は、削除の記録を残して自動で戻らないようにする
+    for (const r of orderList) {
+      if (r.done && isRegularOrderRow(r, listDate)) await recordRegularSkip(listDate, r.item_id);
+    }
     const { error } = await sb.from("order_list_items").delete()
       .eq("list_date", listDate).eq("done", true);
-    if (error) { toast("削除に失敗しました：" + error.message); return; }
+    if (error) { toastError("削除に失敗しました：" + error.message + "。" + RETRY_HINT); return; }
     toast("完了した項目を削除しました");
     await loadList();
     if (listDate === todayStr()) syncTodayOrderIds();
@@ -612,22 +697,28 @@ async function submitListAdd(btn) {
   if (!guardStart("list-add", btn)) return;
   try {
     const name = $("list-name").value.trim();
-    if (!name) { toast("品名を入れてください"); return; }
+    if (!name) { toastError("品名を入れてください"); return; }
+    const qtyParsed = parseNumField($("list-qty").value);
+    if (qtyParsed === "invalid") { toastError("数量は0以上の数値で入れてください"); return; }
     const m = matchItem(name);
-    const qtyRaw = $("list-qty").value;
     const unitVal = $("list-unit").value.trim();
     const supVal = $("list-supplier").value.trim();
     const { error } = await sb.from("order_list_items").insert({
       list_date: listDate,
       item_id: m ? m.id : null,
       name,
-      qty: qtyRaw === "" ? null : num(qtyRaw),
+      qty: qtyParsed,
       unit: unitVal || (m ? (m.unit || null) : null),
       kind: listKind,
       supplier: supVal || (m && listKind === "order" ? (m.supplier || null) : null),
       note: $("list-note").value.trim() || null
     });
-    if (error) { toast("追加に失敗しました：" + error.message); return; }
+    if (error) {
+      // (list_date, item_id) の一意制約：同じ品目がその日のリストに既にある
+      if (error.code === "23505") { toastError("その品目は、この日のリストに既に入っています"); return; }
+      toastError("追加に失敗しました：" + error.message + "。" + RETRY_HINT);
+      return;
+    }
     toast("リストに追加しました");
     $("list-name").value = "";
     $("list-qty").value = "";
@@ -658,7 +749,17 @@ async function addToListFromOrder(item, btn) {
       supplier: item.supplier || null,
       note: null
     });
-    if (error) { toast("リストへの追加に失敗しました：" + error.message); return; }
+    if (error) {
+      // 一意制約違反は、他の端末で既に追加されていただけなので追加済みとして扱う
+      if (error.code === "23505") {
+        todayOrderItemIds.add(item.id);
+        toast("今日のリストに入っています");
+        renderOrder();
+        return;
+      }
+      toastError("リストへの追加に失敗しました：" + error.message + "。" + RETRY_HINT);
+      return;
+    }
     todayOrderItemIds.add(item.id);
     toast(`「${item.name}」を今日の発注リストに追加しました`);
     if (listDate === todayStr()) { await loadList(); renderList(); }
@@ -685,7 +786,7 @@ async function submitQty() {
 async function submitQtyInner() {
   if (!qtyTarget) return;
   const q = num($("qty-input").value);
-  if (!(q > 0)) { toast("数量を入れてください"); return; }
+  if (!(q > 0)) { toastError("数量を入れてください"); return; }
   const { item, type } = qtyTarget;
   if (type === "out" && num(item.stock_qty) - q < 0) {
     if (!confirm("在庫がマイナスになりますが続けますか？")) return;
@@ -722,39 +823,39 @@ async function submitEdit(ev) {
 }
 async function submitEditInner() {
   const name = $("edit-name").value.trim();
-  if (!name) { toast("品目名を入れてください"); return; }
+  if (!name) { toastError("品目名を入れてください"); return; }
   // 品目名の重複チェック（DBの英語エラーをそのまま出さないよう、保存前に日本語で止める）
   const selfId = editTarget ? editTarget.id : null;
   if (items.some((it) => it.name === name && it.id !== selfId)) {
-    toast("同じ名前の品目があります"); return;
+    toastError("同じ名前の品目があります"); return;
   }
   const { data: dupRows, error: dupErr } = await sb.from("inventory_items")
     .select("id").eq("name", name).limit(1);
-  if (dupErr) { toast("保存に失敗しました：" + dupErr.message); return; }
+  if (dupErr) { toastError("保存に失敗しました：" + dupErr.message); return; }
   if (dupRows && dupRows.length && dupRows[0].id !== selfId) {
-    toast("同じ名前の品目があります"); return;
+    toastError("同じ名前の品目があります"); return;
   }
-  // 在庫数欄：空欄なら在庫変更をしない（空欄＝変更なし）。負数はエラーで止める。
-  const stockRaw = $("edit-stock").value;
-  const stockProvided = stockRaw !== "";
-  let newStock = 0;
-  if (stockProvided) {
-    newStock = num(stockRaw);
-    if (newStock < 0) { toast("在庫数にマイナスは入れられません"); return; }
-  }
-  const rpRaw = $("edit-rp").value;
-  const priceRaw = $("edit-price").value;
+  // 在庫数欄：空欄なら在庫変更をしない（空欄＝変更なし）。負数・数値でないものはエラーで止める。
+  const stockParsed = parseNumField($("edit-stock").value);
+  if (stockParsed === "invalid") { toastError("在庫数は0以上の数値で入れてください"); return; }
+  const stockProvided = stockParsed !== null;
+  const newStock = stockProvided ? stockParsed : 0;
+  // 発注点・単価も、空欄（＝未設定）はよいが負数・数値でないものは止める
+  const rpParsed = parseNumField($("edit-rp").value);
+  if (rpParsed === "invalid") { toastError("発注点は0以上の数値で入れてください"); return; }
+  const priceParsed = parseNumField($("edit-price").value);
+  if (priceParsed === "invalid") { toastError("単価は0以上の数値で入れてください"); return; }
   const fields = {
     name,
     category: $("edit-category").value,
     unit: $("edit-unit").value.trim(),
     supplier: $("edit-supplier").value.trim(),
-    reorder_point: rpRaw === "" ? null : num(rpRaw),
-    unit_price: priceRaw === "" ? null : num(priceRaw)
+    reorder_point: rpParsed,
+    unit_price: priceParsed
   };
   if (editTarget) {
     const { error } = await sb.from("inventory_items").update(fields).eq("id", editTarget.id);
-    if (error) { toast("保存に失敗しました：" + error.message); return; }
+    if (error) { toastError("保存に失敗しました：" + error.message); return; }
     Object.assign(editTarget, fields);
     if (stockProvided && newStock !== num(editTarget.stock_qty)) {
       const after = await applyStockSet(editTarget, "adjust", newStock, "在庫数を直接設定");
@@ -766,7 +867,7 @@ async function submitEditInner() {
     const { data, error } = await sb.from("inventory_items")
       .insert({ ...fields, stock_qty: 0, sort_order: maxSort + 1 })
       .select().single();
-    if (error) { toast("追加に失敗しました：" + error.message); return; }
+    if (error) { toastError("追加に失敗しました：" + error.message); return; }
     if (stockProvided && newStock !== 0) {
       const after = await applyStockSet(data, "adjust", newStock, "初期在庫");
       if (after === null) return;
@@ -780,7 +881,7 @@ async function archiveItem() {
   if (!editTarget) return;
   if (!confirm(`「${editTarget.name}」をアーカイブしますか？\n一覧から消えますが、履歴は残ります。`)) return;
   const { error } = await sb.from("inventory_items").update({ active: false }).eq("id", editTarget.id);
-  if (error) { toast("アーカイブに失敗しました：" + error.message); return; }
+  if (error) { toastError("アーカイブに失敗しました：" + error.message); return; }
   toast("アーカイブしました");
   closeEdit();
   await loadAll();
@@ -794,9 +895,11 @@ async function submitCount(item, inputEl, btn) {
 }
 async function submitCountInner(item, inputEl) {
   const raw = inputEl.value;
-  if (raw === "") { toast("実数を入れてください"); return; }
-  const counted = num(raw);
-  if (counted < 0) { toast("実数にマイナスは入れられません"); return; }
+  if (raw === "") { toastError("実数を入れてください"); return; }
+  const counted = parseNumField(raw);
+  if (counted === null || counted === "invalid") {
+    toastError("実数は0以上の数値で入れてください"); return;
+  }
   const before = num(item.stock_qty);
   const after = await applyStockSet(item, "stocktake", counted, "棚卸し");
   if (after === null) return;
@@ -835,7 +938,14 @@ async function loadPurchases() {
     .gte("purchase_date", from).lt("purchase_date", to)
     .order("purchase_date", { ascending: false })
     .order("created_at", { ascending: false });
-  if (error) { toast("仕入れの読み込みに失敗しました：" + error.message); purchases = []; return; }
+  if (error) {
+    // 空表示でごまかさず、失敗として再試行ボタンを出す
+    console.error("仕入れの読み込みに失敗:", error);
+    loadErrors.purchases = true;
+    purchases = [];
+    return;
+  }
+  loadErrors.purchases = false;
   purchases = data || [];
   // 写真のサムネイル用に署名付きURLを付ける
   for (const p of purchases) {
@@ -850,6 +960,11 @@ async function loadPurchases() {
 function renderPurchases() {
   const [y, m] = (purMonth || monthOf(new Date())).split("-").map(Number);
   $("pur-month-label").textContent = `${y}年${m}月`;
+  if (loadErrors.purchases) {
+    $("purchase-summary").innerHTML = "";
+    $("purchase-list").innerHTML = loadErrorHtml("retry-purchases");
+    return;
+  }
   const total = purchases.reduce((s, p) => s + num(p.total_amount), 0);
   const bySupplier = new Map();
   for (const p of purchases) {
@@ -896,10 +1011,19 @@ function shiftPurMonth(delta) {
 }
 
 // ----- 仕入れ登録フォーム -----
+// 品名 → 品目マスタの照合（仕入れ明細・価格変更・リスト追加で共通に使う）
+// 1. 完全一致を優先する
+// 2. 無ければ正規化一致（normMatch：表記ゆれ＋空白除去）で照合する。
+//    ただし正規化で複数候補が当たる場合は、誤った紐付けを避けるため紐付けない。
 function matchItem(name) {
   const n = (name || "").trim();
   if (!n) return null;
-  return items.find((it) => it.name === n) || null;
+  const exact = items.find((it) => it.name === n);
+  if (exact) return exact;
+  const key = normMatch(n);
+  if (!key) return null;
+  const cands = items.filter((it) => normMatch(it.name) === key);
+  return cands.length === 1 ? cands[0] : null;
 }
 function addPurRow(data) {
   const d = data || {};
@@ -994,7 +1118,7 @@ function showAiError(rawMsg) {
   if (msg.includes("AIキーが未設定")) {
     $("pur-status").textContent =
       "AIキーが未設定です。管理者に連絡してください（手入力での登録もできます）。";
-    toast("AIキーが未設定です。管理者に連絡してください");
+    toastError("AIキーが未設定です。管理者に連絡してください");
   } else {
     $("pur-status").textContent = "読み取りに失敗しました：" + msg + "　手入力で登録できます。";
   }
@@ -1051,7 +1175,7 @@ async function handlePhotoFile(file) {
       .upload(path, uploadBody, { contentType });
     if (upErr) {
       $("pur-status").textContent = "アップロードに失敗しました：" + upErr.message;
-      toast("写真のアップロードに失敗しました");
+      toastError("写真のアップロードに失敗しました");
       return;
     }
     purPhotoPath = path;
@@ -1130,21 +1254,29 @@ async function submitPurchase(ev) {
 }
 async function submitPurchaseInner() {
   const date = $("pur-date").value;
-  if (!date) { toast("日付を入れてください"); return; }
+  if (!date) { toastError("日付を入れてください"); return; }
   const supplier = $("pur-supplier").value.trim();
   const totalRaw = $("pur-total").value;
+  if (parseNumField(totalRaw) === "invalid") {
+    toastError("合計金額は0以上の数値で入れてください"); return;
+  }
   const lines = [];
+  let invalidLine = null;
   document.querySelectorAll("#pur-items .pur-row").forEach((row) => {
     const name = row.querySelector(".pr-name").value.trim();
     if (!name) return;
-    const q = row.querySelector(".pr-qty").value;
-    const pr = row.querySelector(".pr-price").value;
-    const am = row.querySelector(".pr-amount").value;
+    const q = parseNumField(row.querySelector(".pr-qty").value);
+    const pr = parseNumField(row.querySelector(".pr-price").value);
+    const am = parseNumField(row.querySelector(".pr-amount").value);
+    if (q === "invalid" || pr === "invalid" || am === "invalid") {
+      invalidLine = name;
+      return;
+    }
     lines.push({
       name,
-      qty: q === "" ? null : num(q),
-      unit_price: pr === "" ? null : num(pr),
-      amount: am === "" ? null : num(am),
+      qty: q,
+      unit_price: pr,
+      amount: am,
       item_id: row.dataset.itemId ? Number(row.dataset.itemId) : null,
       applyPrice: row.querySelector(".pr-apply-check").checked,
       addStock: row.querySelector(".pr-stock-check").checked,
@@ -1153,6 +1285,10 @@ async function submitPurchaseInner() {
       newCategory: row.querySelector(".pr-reg-cat").value
     });
   });
+  if (invalidLine) {
+    toastError(`「${invalidLine}」の数量・単価・金額は0以上の数値で入れてください`);
+    return;
+  }
   const total = totalRaw === ""
     ? lines.reduce((s, l) => s + num(l.amount), 0)
     : num(totalRaw);
@@ -1161,18 +1297,18 @@ async function submitPurchaseInner() {
   // 検索はアーカイブ済みも対象にし、見つかれば active に戻して再利用する。
   for (const l of lines) {
     if (l.item_id || !l.registerItem) continue;
-    let found = items.find((it) => it.name === l.name) || null;
+    let found = matchItem(l.name);
     if (!found) {
       const { data, error: fErr } = await sb.from("inventory_items")
         .select("*").eq("name", l.name).limit(1);
-      if (fErr) { toast("品目の検索に失敗しました：" + fErr.message); return; }
+      if (fErr) { toastError("品目の検索に失敗しました：" + fErr.message); return; }
       if (data && data.length) found = data[0];
     }
     if (found) {
       if (!found.active) {
         const { error: rErr } = await sb.from("inventory_items")
           .update({ active: true }).eq("id", found.id);
-        if (rErr) { toast("品目の復帰に失敗しました：" + rErr.message); return; }
+        if (rErr) { toastError("品目の復帰に失敗しました：" + rErr.message); return; }
         found.active = true;
       }
       l.item_id = found.id;
@@ -1190,7 +1326,7 @@ async function submitPurchaseInner() {
       stock_qty: 0,
       sort_order: maxSort + 1
     }).select().single();
-    if (cErr) { toast(`「${l.name}」の品目登録に失敗しました：` + cErr.message); continue; }
+    if (cErr) { toastError(`「${l.name}」の品目登録に失敗しました：` + cErr.message); continue; }
     items.push(created);
     l.item_id = created.id;
   }
@@ -1202,7 +1338,7 @@ async function submitPurchaseInner() {
     photo_path: purPhotoPath,
     created_by: null
   }).select().single();
-  if (error) { toast("仕入れの登録に失敗しました：" + error.message); return; }
+  if (error) { toastError("仕入れの登録に失敗しました。" + RETRY_HINT); return; }
   let addedCount = 0;
   if (lines.length) {
     // stock_added はまず false で入れ、実際に加算できた行だけ後から true にする（実績ベース）
@@ -1214,7 +1350,7 @@ async function submitPurchaseInner() {
     if (liErr) {
       // 明細が入らなかったら、ヘッダー（purchases）だけ残さないよう取り消してから戻る
       await sb.from("purchases").delete().eq("id", pur.id);
-      toast("明細の登録に失敗しました：" + liErr.message);
+      toastError("明細の登録に失敗しました：" + liErr.message);
       return;
     }
     if (piRows) lines.forEach((l, i) => { if (piRows[i]) l._piId = piRows[i].id; });
@@ -1223,7 +1359,7 @@ async function submitPurchaseInner() {
       if (l.applyPrice && l.item_id && l.unit_price !== null) {
         const { error: pErr } = await sb.from("inventory_items")
           .update({ unit_price: l.unit_price }).eq("id", l.item_id);
-        if (pErr) toast("単価の反映に失敗しました：" + pErr.message);
+        if (pErr) toastError("単価の反映に失敗しました：" + pErr.message);
       }
     }
     // 在庫への自動加算（「在庫に足す」ONで品目に紐づき、数量がある行だけ）
@@ -1238,7 +1374,9 @@ async function submitPurchaseInner() {
       if (l._piId) {
         const { error: saErr } = await sb.from("purchase_items")
           .update({ stock_added: true }).eq("id", l._piId);
-        if (saErr) toast("在庫に足しましたが、加算の記録に失敗しました：" + saErr.message);
+        // 記録できないと、この仕入れを削除しても在庫が差し戻されなくなるため強めに警告する
+        // （登録自体は成功扱い）
+        if (saErr) toastError(`「${l.name}」を在庫に足しましたが、加算の記録に失敗しました。この仕入れを削除しても在庫は差し戻されません。`);
       }
     }
   }
@@ -1260,6 +1398,12 @@ async function submitPurchaseInner() {
 }
 
 async function deletePurchase(p) {
+  // 二重実行ガード（ボタンの連打・再入で差し戻しが二重に走らないように）
+  const key = "pur-del-" + p.id;
+  if (!guardStart(key)) return;
+  try { await deletePurchaseInner(p); } finally { guardEnd(key); }
+}
+async function deletePurchaseInner(p) {
   if (!confirm(`「${p.supplier || "仕入れ"} ${fmtYen(p.total_amount)}」を削除しますか？\nこの仕入れで加算した在庫も差し戻されます。`)) return;
   // 明細は purchases を消すと cascade で一緒に消えるので、消す前に読んでおく
   let lines = p.purchase_items || [];
@@ -1268,32 +1412,51 @@ async function deletePurchase(p) {
   if (!liErr && freshLines) lines = freshLines;
   // 先に在庫の差し戻しを全て済ませてから、最後に purchases を消す。
   // 差し戻しが1件でも失敗したら purchases は消さずに中断する（再試行できる）。
-  // 差し戻しできた行は stock_added を外しておくので、やり直しても二重に引かれない。
   for (const l of lines) {
     if (!l.stock_added || !l.item_id || l.qty === null || l.qty === undefined || !(num(l.qty) > 0)) continue;
+    // claim方式：先に stock_added を false へ更新できた行だけを差し戻しの対象にする。
+    // 更新が0行なら、他の画面・処理で既に差し戻し済みなので何もしない
+    // （二重に在庫を引かないための保護）。
+    const { data: claimed, error: clErr } = await sb.from("purchase_items")
+      .update({ stock_added: false })
+      .eq("id", l.id).eq("stock_added", true)
+      .select("id");
+    if (clErr) { toastError("差し戻しの準備に失敗したため、削除を中断しました。" + RETRY_HINT); return; }
+    if (!claimed || !claimed.length) { l.stock_added = false; continue; }
+    // claim 後に失敗したら claim を戻して、次回また差し戻せる状態にしておく
+    const releaseClaim = async () => {
+      await sb.from("purchase_items")
+        .update({ stock_added: true }).eq("id", l.id).eq("stock_added", false);
+      l.stock_added = true;
+    };
     let item = items.find((it) => it.id === l.item_id);
     if (!item) {
       // 一覧に無い品目（アーカイブ済み等）は DB から取り直す
       const { data: row, error: iErr } = await sb.from("inventory_items")
         .select("*").eq("id", l.item_id).single();
-      if (iErr || !row) { toast("品目が見つからず、差し戻しを中断しました。削除はしていません"); return; }
+      if (iErr || !row) {
+        await releaseClaim();
+        toastError("品目が見つからず、差し戻しを中断しました。削除はしていません");
+        return;
+      }
       item = row;
     }
     if (num(item.stock_qty) > 0) {
       const after = await applyStockDelta(item, "out", -num(l.qty), "仕入れ削除");
-      if (after === null) { toast("在庫の差し戻しに失敗したため、削除を中断しました"); return; }
+      if (after === null) {
+        await releaseClaim();
+        toastError("在庫の差し戻しに失敗したため、削除を中断しました");
+        return;
+      }
     }
-    const { error: fErr } = await sb.from("purchase_items")
-      .update({ stock_added: false }).eq("id", l.id);
-    if (fErr) { toast("差し戻しの記録に失敗したため、削除を中断しました：" + fErr.message); return; }
     l.stock_added = false;
   }
   const { error } = await sb.from("purchases").delete().eq("id", p.id);
-  if (error) { toast("削除に失敗しました：" + error.message); return; }
+  if (error) { toastError("削除に失敗しました：" + error.message + "。" + RETRY_HINT); return; }
   // 写真も消す（失敗しても本体の削除は完了として扱い、警告だけ出す）
   let photoFailed = false;
   if (p.photo_path) photoFailed = !(await removePhoto(p.photo_path));
-  toast(photoFailed ? "削除しました（写真の削除には失敗しました）" : "削除しました");
+  toastError(photoFailed ? "削除しました（写真の削除には失敗しました）" : "削除しました");
   await loadAll();
 }
 
@@ -1303,7 +1466,14 @@ async function loadPriceChanges() {
     .select("*")
     .order("effective_date", { ascending: true })
     .order("created_at", { ascending: true });
-  if (error) { toast("価格変更の読み込みに失敗しました：" + error.message); priceChanges = []; return; }
+  if (error) {
+    // 空表示でごまかさず、失敗として再試行ボタンを出す
+    console.error("価格変更の読み込みに失敗:", error);
+    loadErrors.priceChanges = true;
+    priceChanges = [];
+    return;
+  }
+  loadErrors.priceChanges = false;
   priceChanges = data || [];
 }
 
@@ -1319,13 +1489,25 @@ const fmtDateJP = (dateStr) => {
   return `${y}年${m}月${d}日`;
 };
 
+// 同じ品目に「適用日がより新しい適用済みの価格変更」があるか。
+// ある場合に古い行を後から反映すると、単価が古い価格へ巻き戻ってしまうため、
+// その行は自動・手動のどちらでも反映しない。
+function isSupersededPriceChange(pc) {
+  if (!pc.item_id) return false;
+  const myDate = pc.effective_date || "";
+  return priceChanges.some((o) =>
+    o.id !== pc.id && o.item_id === pc.item_id && o.applied &&
+    (o.effective_date || "") > myDate);
+}
+
 // 価格変更を品目の単価へ反映する。在庫数は変えない。
 // 先に price_changes を applied=true へ条件付き更新して「適用権」を確保し（二重適用の防止）、
 // 単価更新に失敗したら applied を false に戻す。
 // 単価の変更は stock_events に type=adjust・delta=0・note「価格変更」で残す（RPC は使わない）。
 async function applyPriceChange(pc) {
   if (pc.applied) return true;
-  if (!pc.item_id) { toast(`「${pc.item_name}」は品目と一致していないので反映できません`); return false; }
+  if (isSupersededPriceChange(pc)) return false; // 巻き戻し防止：より新しい適用済みがある
+  if (!pc.item_id) { toastError(`「${pc.item_name}」は品目と一致していないので反映できません`); return false; }
   // 現在の単価・在庫数（旧単価が未登録なら現在単価で代用する）
   let cur = items.find((it) => it.id === pc.item_id);
   let curPrice = cur ? cur.unit_price : null;
@@ -1333,7 +1515,7 @@ async function applyPriceChange(pc) {
   if (!cur) {
     const { data } = await sb.from("inventory_items")
       .select("unit_price, stock_qty").eq("id", pc.item_id).single();
-    if (!data) { toast(`「${pc.item_name}」の品目が見つかりません`); return false; }
+    if (!data) { toastError(`「${pc.item_name}」の品目が見つかりません`); return false; }
     curPrice = data.unit_price;
     curQty = num(data.stock_qty);
   }
@@ -1349,7 +1531,7 @@ async function applyPriceChange(pc) {
     })
     .eq("id", pc.id).eq("applied", false)
     .select("id");
-  if (cErr) { toast("価格変更の記録に失敗しました：" + cErr.message); return false; }
+  if (cErr) { toastError("価格変更の記録に失敗しました：" + cErr.message); return false; }
   if (!claimed || !claimed.length) {
     // 他の画面・処理で既に適用済み。何もしない。
     pc.applied = true;
@@ -1358,10 +1540,18 @@ async function applyPriceChange(pc) {
   const { error: uErr } = await sb.from("inventory_items")
     .update({ unit_price: newPrice }).eq("id", pc.item_id);
   if (uErr) {
-    // 単価を変えられなかったので、適用済みを取り消して次回また試せるようにする
-    await sb.from("price_changes")
+    // 補償処理：単価を変えられなかったので、適用済みを取り消して次回また試せるようにする
+    const { error: compErr } = await sb.from("price_changes")
       .update({ applied: false, applied_at: null }).eq("id", pc.id);
-    toast("単価の反映に失敗しました：" + uErr.message);
+    if (compErr) {
+      // 補償まで失敗すると「適用済みなのに単価は古いまま」になるため、強めに知らせる
+      console.error("価格変更の補償処理に失敗:", compErr);
+      toastError(`「${pc.item_name}」の単価反映に失敗し、状態の復旧もできませんでした。管理者に連絡してください`);
+    } else {
+      pc.applied = false;
+      pc.applied_at = null;
+      toastError("単価の反映に失敗しました。" + RETRY_HINT);
+    }
     return false;
   }
   // 履歴に残す（在庫数は変えないので delta=0、before/after は現在の在庫数）。
@@ -1373,7 +1563,7 @@ async function applyPriceChange(pc) {
       note: `価格変更：単価 ${oldPrice === null || oldPrice === undefined ? "未設定" : fmtYen(oldPrice)} → ${fmtYen(newPrice)}（${pc.effective_date ? `適用日 ${pc.effective_date}` : "適用日未定・手動反映"}）`,
       created_by: null
     });
-    if (eErr) toast("履歴への記録に失敗しました：" + eErr.message);
+    if (eErr) toastError("履歴への記録に失敗しました：" + eErr.message);
   }
   if (cur) cur.unit_price = newPrice;
   pc.applied = true;
@@ -1398,6 +1588,10 @@ async function applyDuePriceChanges() {
 function renderPriceChanges() {
   const el = $("price-change-list");
   if (!el) return;
+  if (loadErrors.priceChanges) {
+    el.innerHTML = loadErrorHtml("retry-pricechanges");
+    return;
+  }
   if (!priceChanges.length) {
     el.innerHTML = '<div class="empty">価格変更の登録はまだありません</div>';
     return;
@@ -1459,7 +1653,7 @@ async function deletePriceChange(pc) {
   const dateText = pc.effective_date ? `${fmtDateJP(pc.effective_date)}から` : "適用日未定";
   if (!confirm(`価格変更「${pc.item_name}（${dateText} ${fmtYen(pc.new_unit_price)}）」を削除しますか？`)) return;
   const { error } = await sb.from("price_changes").delete().eq("id", pc.id);
-  if (error) { toast("削除に失敗しました：" + error.message); return; }
+  if (error) { toastError("削除に失敗しました：" + error.message); return; }
   if (pc.photo_path) await removePhoto(pc.photo_path);
   toast("削除しました");
   await loadPriceChanges();
@@ -1471,10 +1665,10 @@ async function deletePriceChange(pc) {
 async function savePriceChangeDate(pc) {
   const input = $("pc-date-" + pc.id);
   const value = input ? input.value : "";
-  if (!value) { toast("適用開始日を入れてください"); return; }
+  if (!value) { toastError("適用開始日を入れてください"); return; }
   const { error } = await sb.from("price_changes")
     .update({ effective_date: value }).eq("id", pc.id);
-  if (error) { toast("適用日の保存に失敗しました：" + error.message); return; }
+  if (error) { toastError("適用日の保存に失敗しました：" + error.message); return; }
   pc.effective_date = value;
   toast(`「${pc.item_name}」の適用開始日を ${fmtDateJP(value)} にしました`);
   const appliedCount = await applyDuePriceChanges();
@@ -1490,10 +1684,10 @@ async function savePriceChangeDate(pc) {
 async function linkPriceChangeItem(pc) {
   const sel = $("pc-link-sel-" + pc.id);
   const itemId = sel ? Number(sel.value) : 0;
-  if (!itemId) { toast("品目を選んでください"); return; }
+  if (!itemId) { toastError("品目を選んでください"); return; }
   const { error } = await sb.from("price_changes")
     .update({ item_id: itemId }).eq("id", pc.id);
-  if (error) { toast("紐づけに失敗しました：" + error.message); return; }
+  if (error) { toastError("紐づけに失敗しました：" + error.message); return; }
   pc.item_id = itemId;
   toast(`「${pc.item_name}」を品目に紐づけました`);
   const appliedCount = await applyDuePriceChanges();
@@ -1559,30 +1753,33 @@ async function submitPcInner() {
   const supplier = $("pc-supplier").value.trim() || null;
   const rows = [];
   let invalid = false;
+  let badNumName = null;
   document.querySelectorAll("#pc-items .pur-row").forEach((row) => {
     const name = row.querySelector(".pc-name").value.trim();
     if (!name) return;
-    const oldRaw = row.querySelector(".pc-old").value;
-    const newRaw = row.querySelector(".pc-new").value;
+    const oldP = parseNumField(row.querySelector(".pc-old").value);
+    const newP = parseNumField(row.querySelector(".pc-new").value);
     const eff = row.querySelector(".pc-date").value;
     // 新単価だけ必須。適用開始日は空欄（未定）でも登録でき、一覧から後で入れる。
     // 1行の日付が読めなかったために通知全体が登録できない、という状態にしない。
-    if (newRaw === "") { invalid = true; return; }
+    if (newP === null) { invalid = true; return; }
+    if (oldP === "invalid" || newP === "invalid") { badNumName = name; return; }
     rows.push({
       item_id: row.dataset.itemId ? Number(row.dataset.itemId) : null,
       item_name: name,
       supplier,
-      old_unit_price: oldRaw === "" ? null : num(oldRaw),
-      new_unit_price: num(newRaw),
+      old_unit_price: oldP,
+      new_unit_price: newP,
       effective_date: eff || null,
       photo_path: purPhotoPath,
       created_by: null
     });
   });
-  if (invalid) { toast("新単価は必ず入れてください（適用開始日は空欄でも登録できます）"); return; }
-  if (!rows.length) { toast("品目を入れてください"); return; }
+  if (invalid) { toastError("新単価は必ず入れてください（適用開始日は空欄でも登録できます）"); return; }
+  if (badNumName) { toastError(`「${badNumName}」の単価は0以上の数値で入れてください`); return; }
+  if (!rows.length) { toastError("品目を入れてください"); return; }
   const { error } = await sb.from("price_changes").insert(rows);
-  if (error) { toast("価格変更の登録に失敗しました：" + error.message); return; }
+  if (error) { toastError("価格変更の登録に失敗しました：" + error.message); return; }
   toast("価格変更を登録しました");
   purPhotoPath = null; // 登録済みの写真は closePc の掃除対象にしない
   closePc();
@@ -1628,6 +1825,10 @@ document.addEventListener("click", (e) => {
   if (btn.dataset.act === "pc-apply") {
     const pc = priceChanges.find((x) => x.id === Number(btn.dataset.id));
     if (pc) {
+      if (isSupersededPriceChange(pc)) {
+        toastError(`「${pc.item_name}」には、適用日がより新しい価格変更が既に適用されています。古い価格には戻しません`);
+        return;
+      }
       applyPriceChange(pc).then(async (ok) => {
         if (ok) {
           toast(`「${pc.item_name}」の単価を ${fmtYen(pc.new_unit_price)} に反映しました`);
@@ -1640,6 +1841,24 @@ document.addEventListener("click", (e) => {
   if (btn.dataset.act === "list-toggle") {
     const row = orderList.find((x) => x.id === Number(btn.dataset.id));
     if (row) toggleListDone(row, btn.checked);
+    return;
+  }
+  if (btn.dataset.act === "list-toggle-row") {
+    // 行の主要部分タップでも完了/未完了を切り替える（チェックボックスと同じ動作）
+    const row = orderList.find((x) => x.id === Number(btn.dataset.id));
+    if (row) toggleListDone(row, !row.done);
+    return;
+  }
+  if (btn.dataset.act === "retry-list") {
+    loadList().then(renderList);
+    return;
+  }
+  if (btn.dataset.act === "retry-purchases") {
+    loadPurchases().then(renderPurchases);
+    return;
+  }
+  if (btn.dataset.act === "retry-pricechanges") {
+    loadPriceChanges().then(renderPriceChanges);
     return;
   }
   if (btn.dataset.act === "list-del") {

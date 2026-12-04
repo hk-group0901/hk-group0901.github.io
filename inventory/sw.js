@@ -2,7 +2,7 @@
    - 静的ファイルのキャッシュ（オフラインでも画面が開けるように）
    - Supabase への通信はキャッシュしない
    バージョンを上げたら CACHE_NAME を変えること。 */
-const CACHE_NAME = "karamenya-inventory-v12";
+const CACHE_NAME = "karamenya-inventory-v13";
 const STATIC_FILES = [
   "./",
   "./index.html",

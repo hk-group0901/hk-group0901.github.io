@@ -305,6 +305,21 @@
 
 <script src="app.js"></script>
 <script>
+// 起動フォールバック：config.js / supabase.min.js の読み込みに失敗していると
+// app.js 本体が動かず何も表示されないため、本体とは独立にここで検知して
+// エラー表示と再読み込み導線を出す。
+(function () {
+  if (window.APP_CONFIG && window.supabase) return;
+  var box = document.getElementById("load-error");
+  if (!box) return;
+  var p = box.querySelector("p");
+  if (p) p.textContent = "アプリの読み込みに失敗しました。通信環境を確認して、もう一度お試しください。";
+  box.style.display = "";
+  var btn = document.getElementById("load-retry");
+  if (btn) btn.addEventListener("click", function () { location.reload(); });
+})();
+</script>
+<script>
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch(function (e) { console.warn(e); });
 }

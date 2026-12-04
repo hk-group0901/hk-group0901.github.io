@@ -379,7 +379,7 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
   flex: 0 0 auto; width: 28px; height: 28px; margin-top: 2px;
   accent-color: var(--accent); cursor: pointer;
 }
-.list-main { flex: 1; min-width: 0; }
+.list-main { flex: 1; min-width: 0; cursor: pointer; }
 .list-name { font-weight: 700; font-size: 1.08rem; line-height: 1.4; }
 .list-qty { font-weight: 800; margin-left: 6px; white-space: nowrap; }
 .list-row.done .list-name { text-decoration: line-through; color: var(--ink-sub); }
@@ -406,3 +406,5 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
   z-index: 99; max-width: 88vw; text-align: center;
 }
 .toast.show { opacity: .95; transform: translateX(-50%) translateY(0); }
+/* エラー用トースト：赤系にして目立たせる（表示時間は app.js 側で長くする） */
+.toast.error { background: var(--red-deep); font-weight: 700; }
