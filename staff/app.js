@@ -1989,7 +1989,16 @@ records.filter((r) => r.clock_in &&!r.clock_out).map((r) => r.date);
 const invalidRecords = staff.pay_type === "salary"? []:
 records.filter((r) => r.clock_in && r.clock_out && new Date(r.clock_out) < new Date(r.clock_in)).map((r) => r.date);
 let workMin = 0, nightMin = 0, otMin = 0, days = 0, weekOtMin = 0;
-const dayList = []; // 週40時間超の判定用 { date, work, dayOt, inMonth }（前月分も含む）
+// 週40時間超の判定用：労働区間を暦日で分割した断片
+// { calDate, start, work, dayOt, inMonth }（前月分も含む）。
+// 週の帰属は暦日基準（2026-12-04 神坂さん決定）：区間を0時で割り、
+// 0時前の分はその暦日、0時後の分は翌暦日の週に数える。たとえば
+// 土曜22:00〜日曜5:00の勤務は、土曜の週に120分・日曜の週に300分。
+// 日次OTは従来どおり営業日（レコード単位）で計算し、断片へは
+// 時系列順に「その日の最後の労働」から割り当てる（断片の dayOt の
+// 合計はレコードの dayOt と一致する）。月の帰属も従来どおり
+// レコードの営業日基準で、断片の inMonth はレコードから引き継ぐ。
+const weekPieces = [];
 extRecords.forEach((rec) => {
 const segs = segmentsOf(rec);
 if (!segs.length) return;
@@ -2003,29 +2012,43 @@ workMin += w;
 nightMin += nightMinutes(segs);
 otMin += dayOt;
 }
-dayList.push({ date: rec.date, work: w, dayOt, inMonth });
+let regularLeft = w - dayOt; // 日次OTでない分（= min(w, 480)）
+segs.forEach(([s, e]) => {
+let cur = new Date(s);
+while (cur < e) {
+const midnight = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1);
+const pieceEnd = e < midnight? e: midnight;
+const len = (pieceEnd - cur) / 60000;
+if (len > 0) {
+const reg = Math.min(len, regularLeft);
+regularLeft -= reg;
+weekPieces.push({ calDate: fmtDate(cur), start: cur.getTime(), work: len, dayOt: len - reg, inMonth });
+}
+cur = pieceEnd;
+}
 });
-// 週40時間超の割増：日曜始まりの週ごとに、日付順に日を処理しながら
-// 「日次OTを除いた週累計」が 2400分（40時間）を超えた分を、その日の
+});
+// 週40時間超の割増：日曜始まりの週ごとに、断片を時系列順に処理しながら
+// 「日次OTを除いた週累計」が 2400分（40時間）を超えた分を、その断片の
 // 週OTとして数える（日次OTとの二重取り防止は従来と同じ考え方）。
-// 月またぎの週では、前月分の日は週累計にだけ効かせ、週OTとして
-// 当月に数えるのは当月分の日に帰属する分だけにする。
+// 月またぎの週では、前月分の断片は週累計にだけ効かせ、週OTとして
+// 当月に数えるのは当月分のレコードに帰属する分だけにする。
 const weekMap = new Map();
-dayList.forEach((d) => {
-const dt = new Date(d.date + "T00:00:00");
+weekPieces.forEach((p) => {
+const dt = new Date(p.calDate + "T00:00:00");
 const sunday = new Date(dt); sunday.setDate(dt.getDate() - dt.getDay());
 const key = fmtDate(sunday);
 if (!weekMap.has(key)) weekMap.set(key, []);
-weekMap.get(key).push(d);
+weekMap.get(key).push(p);
 });
 weekMap.forEach((list) => {
-list.sort((a, b) => (a.date < b.date? -1: 1));
+list.sort((a, b) => a.start - b.start);
 let cum = 0; // 日次OTを除いた週累計
-list.forEach((d) => {
+list.forEach((p) => {
 const before = cum;
-cum += d.work - d.dayOt;
+cum += p.work - p.dayOt;
 const excess = Math.max(0, cum - 2400) - Math.max(0, before - 2400);
-if (d.inMonth) weekOtMin += excess;
+if (p.inMonth) weekOtMin += excess;
 });
 });
 // 辛麺屋出勤手当（cross_allowance が設定されたスタッフのみ：柳村・島本）：
@@ -2174,32 +2197,58 @@ const prevReqs = (await DB.myRequests(staff.id, prevDt.getFullYear(), prevDt.get
 .filter((r) => r.status!== "rejected" && r.date >= extFromE && r.date < monthStartE);
 prevShifts = prevReqs.map((r) => ({ staff_id: staff.id, date: r.date, band: r.band, start_time: BAND[r.band].start, end_time: BAND[r.band].end }));
 }
-const prevPerDay = new Map();
-prevShifts.forEach((s) => {
-const st = t2m(s.start_time || BAND[s.band].start);
-const en = t2m(s.end_time || BAND[s.band].end);
-if (en <= st) return;
-prevPerDay.set(s.date, (prevPerDay.get(s.date) || 0) + (en - st));
+// 週の帰属は本計算と同じく暦日基準：シフトの時間を0時（1440分）で割り、
+// 0時前の分はその暦日、0時後の分は翌暦日の週に数える。日次OTは従来
+// どおり営業日単位で計算し、断片へは時系列順にその日の最後の労働から
+// 割り当てる。月の帰属は営業日のまま（断片の inMonth が引き継ぐ）。
+const estPieces = [];
+const addEstDayPieces = (dateStr, dayShifts, inMonth) => {
+const [yy, mm, dd] = dateStr.split("-").map(Number);
+const baseMin = Date.UTC(yy, mm - 1, dd) / 60000;
+const items = dayShifts.map((s) => ({
+st: t2m(s.start_time || BAND[s.band].start),
+en: t2m(s.end_time || BAND[s.band].end)
+})).filter((x) => x.en > x.st).sort((a, b) => a.st - b.st);
+const total = items.reduce((a, x) => a + (x.en - x.st), 0);
+let regularLeft = total - Math.max(0, total - 480);
+items.forEach(({ st, en }) => {
+let t = st;
+while (t < en) {
+const boundary = (Math.floor(t / 1440) + 1) * 1440;
+const pieceEnd = Math.min(en, boundary);
+const len = pieceEnd - t;
+const reg = Math.min(len, regularLeft);
+regularLeft -= reg;
+const cal = new Date(yy, mm - 1, dd + Math.floor(t / 1440));
+estPieces.push({ calDate: fmtDate(cal), start: baseMin + t, work: len, dayOt: len - reg, inMonth });
+t = pieceEnd;
+}
 });
+};
+const groupShiftsByDate = (list) => {
+const mp = new Map();
+list.forEach((s) => { if (!mp.has(s.date)) mp.set(s.date, []); mp.get(s.date).push(s); });
+return mp;
+};
+groupShiftsByDate(shifts).forEach((ds, date) => addEstDayPieces(date, ds, true));
+groupShiftsByDate(prevShifts).forEach((ds, date) => addEstDayPieces(date, ds, false));
 let weekOtMin = 0;
 const estWeekMap = new Map();
-const pushEstDay = (date, mins, inMonth) => {
-const dt = new Date(date + "T00:00:00");
+estPieces.forEach((p) => {
+const dt = new Date(p.calDate + "T00:00:00");
 const sunday = new Date(dt); sunday.setDate(dt.getDate() - dt.getDay());
 const key = fmtDate(sunday);
 if (!estWeekMap.has(key)) estWeekMap.set(key, []);
-estWeekMap.get(key).push({ date, work: mins, dayOt: Math.max(0, mins - 480), inMonth });
-};
-perDay.forEach((mins, date) => pushEstDay(date, mins, true));
-prevPerDay.forEach((mins, date) => pushEstDay(date, mins, false));
+estWeekMap.get(key).push(p);
+});
 estWeekMap.forEach((list) => {
-list.sort((a, b) => (a.date < b.date? -1: 1));
+list.sort((a, b) => a.start - b.start);
 let cum = 0; // 日次OTを除いた週累計
-list.forEach((d) => {
+list.forEach((p) => {
 const before = cum;
-cum += d.work - d.dayOt;
+cum += p.work - p.dayOt;
 const excess = Math.max(0, cum - 2400) - Math.max(0, before - 2400);
-if (d.inMonth) weekOtMin += excess;
+if (p.inMonth) weekOtMin += excess;
 });
 });
 const days = perDay.size;
