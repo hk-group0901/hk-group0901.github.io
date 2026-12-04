@@ -12,10 +12,16 @@
   数量は不足数）。発注タブの「リストへ」を手で押さなくても、発注すべき品目が
   その日の発注・買い出しリストに載るようにするため。削除した行は
   regular_order_skips に記録され、その日は自動で戻らない（定期便と共用）
-- 仕入先の休業日（SUPPLIER_CLOSED：成松は土日休み）は、自動追加の追加先が
-  次の営業日になる。また、金〜日曜のリストに残った未完了の行は、土日のうちに
-  アプリを開いた時点で次の営業日（月曜）のリストへ繰り越される
-  （note に「成松は土日休みのため繰り越し」と付く。完了済みの行は移さない）
+- 仕入先の休業日（SUPPLIER_CLOSED：成松は金・土・日）は、自動追加の追加先が
+  次の営業日になる。成松は金曜昼に配達があるが土・日は配達がないため、
+  金曜に新たに検出した分の次の配達は月曜になる。そこで金曜の発注分も
+  月曜のリストへ回す（金曜に検出した分は金曜のリストには入らない）。
+  また、金〜日曜のリストに残った未完了の行は、金〜日のうちにアプリを
+  開いた時点で次の営業日（月曜）のリストへ繰り越される
+  （note に「次の配達は月曜のため繰り越し」と付く。完了済みの行は移さない）
+- 木曜（成松の休業区間の直前の営業日）は、リストタブと発注タブに
+  「金・土・日分までまかなってください」の警告を表示する（coverWarning）。
+  数量の自動増量はしない（表示のみ、量は現場判断）
 - 品目の紐付け（仕入れ明細・価格変更・リスト追加）は matchItem で統一：
   完全一致→正規化一致（表記ゆれ＋空白除去）の順で照合し、正規化で複数候補が
   当たる場合は紐付けない
@@ -78,8 +84,19 @@ const REGULAR_ORDERS = [
 // 仕入先の休業曜日：自動追加の追加先と、週末に残った行の繰り越しに使う。
 // days は getDay() の番号（0=日, 6=土）。note は繰り越しの行に付ける文言。
 // 対象を増やすときはここに行を足す。
+// 成松は金曜昼に配達があるが土・日は配達がないため、金曜に新たに載る分の
+// 次の配達は月曜になる。そこで金曜の発注分も月曜に回す運用
+// （神坂さん指示 2026-12-04）。このため金曜も「行を置かない日」に含める。
 const SUPPLIER_CLOSED = {
-  "株式会社成松": { days: [0, 6], note: "成松は土日休みのため繰り越し" } // 土日休み
+  "株式会社成松": {
+    days: [5, 0, 6], note: "次の配達は月曜のため繰り越し", // 金・土・日は月曜へ回す
+    // 木曜（休業区間の直前の営業日）は、金・土・日分までまかなうよう警告を出す。
+    // 数量の自動増量はせず、表示だけ（量は現場判断）。
+    cover: {
+      banner: "成松は土・日の配達がありません。金曜昼に届く今日の発注で、金・土・日分をまかなってください",
+      rowNote: "週末分も見込んで発注（土日配達なし）"
+    }
+  }
 };
 let carryOverDoneKeys = new Set(); // 繰り越し（移動）を確認済みの「仕入先@移動先日付」（同一セッション内で1回だけ）
 
@@ -306,13 +323,29 @@ function datesBetween(a, b) {
   while (d <= end) { out.push(dateStrOf(d)); d.setDate(d.getDate() + 1); }
   return out;
 }
+// 今日を含む「休業日の連続区間」の初日（今日が営業日なら今日）。
+// 例：成松（金・土・日が対象）の場合、金曜→金曜、土曜→金曜、日曜→金曜。
+// 繰り越しの sources はこの初日から今日までとし、区間の前日（木曜）以前の
+// リストには手を付けない。
+function closedStretchStart(dateStr, supplier) {
+  const info = SUPPLIER_CLOSED[supplier];
+  if (!info) return dateStr;
+  const d = new Date(dateStr + "T00:00:00");
+  for (;;) {
+    const prev = new Date(d);
+    prev.setDate(prev.getDate() - 1);
+    if (!info.days.includes(prev.getDay())) break;
+    d.setDate(d.getDate() - 1);
+  }
+  return dateStrOf(d);
+}
 // 繰り越しの対象範囲：今日が仕入先の休業日なら { sources, target }、営業日なら null。
-// sources は「直近の営業日（例：金曜）〜今日」で、この範囲に残った未完了行が
-// target（次の営業日、例：月曜）へ移る。
+// sources は「今日を含む休業区間の初日（例：金曜）〜今日」で、この範囲に残った
+// 未完了行が target（次の営業日、例：月曜）へ移る。
 function carryOverWindow(today, supplier) {
   const target = nextBusinessDate(today, supplier);
   if (target === today) return null;
-  return { sources: datesBetween(lastBusinessDate(today, supplier), today), target };
+  return { sources: datesBetween(closedStretchStart(today, supplier), today), target };
 }
 // 繰り越し時の1行の扱い（純粋関数）：
 // - 完了済み・品目不明・休業対象でない仕入先の品目 → null（何もしない）
@@ -326,6 +359,29 @@ function carryOverAction(row, item, targetItemIds, targetSkipIds) {
   if (targetSkipIds && targetSkipIds.has(row.item_id)) return "drop";
   return "move";
 }
+// 「まかなう」警告の判定（純粋関数）：dateStr が仕入先の「まかなう日」なら
+// cover（{ banner, rowNote }）を返し、そうでなければ null を返す。
+// まかなう日＝その仕入先の営業日で、翌日から2日以上の休業区間が始まる日。
+// 成松（金・土・日が対象）では木曜が該当する。金・土・日（休業日）と
+// 月〜水（翌日が営業日）は対象外。cover 未設定の仕入先も対象外。
+function coverWarning(dateStr, supplier) {
+  const info = SUPPLIER_CLOSED[supplier];
+  if (!info || !info.cover) return null;
+  const d = new Date(dateStr + "T00:00:00");
+  if (info.days.includes(d.getDay())) return null; // 休業日は営業日でないので対象外
+  d.setDate(d.getDate() + 1);
+  if (!info.days.includes(d.getDay())) return null; // 翌日が営業日なら対象外
+  let len = 0;
+  while (info.days.includes(d.getDay())) { len++; d.setDate(d.getDate() + 1); }
+  return len >= 2 ? info.cover : null;
+}
+// リスト行の仕入先（行に無ければ品目マスタから引く）
+function rowSupplier(r) {
+  if (r.supplier) return r.supplier;
+  const it = items.find((x) => x.id === r.item_id);
+  return it ? (it.supplier || null) : null;
+}
+
 // 繰り越し後の note：元の note に繰り越し文言を付ける（既に含まれていればそのまま）
 function carryOverNote(origNote, info) {
   if (!info) return origNote || null;
@@ -362,7 +418,7 @@ function lowStockRow(item, rows, skipItemIds, dateStr, carryNote) {
 // 発注タブの「リストへ」を手で押さなくても、発注すべき品目がその日の
 // 発注・買い出しリストに載るようにするためのもの。
 // 追加先は原則「今日」だが、仕入先が休業日の場合は次の営業日のリストへ入れる
-// （成松は土日休みなので、土日に検出した分は月曜のリストへ）。
+// （成松は金・土・日に検出した分が月曜のリストへ。金曜の分も金曜には入らない）。
 // skip（削除済み）判定は追加先の日付で効かせる。
 // 判定はリスト読み込みのタイミングで、同一セッションでは追加先の日付ごとに1回だけ
 // （削除した行が同じセッションの再読み込みで即座に戻らないようにするため。
@@ -418,8 +474,8 @@ async function ensureLowStockOrders() {
 }
 
 // 休業日の仕入先の未完了行が週末のリストに残っていたら、次の営業日のリストへ移す。
-// 例：成松（土日休み）の行が金曜の営業終了後に残ったまま土日を迎えた場合、
-// 土日のうちにアプリを開いた時点で月曜のリストへ繰り越す。
+// 例：成松（金・土・日が対象）の行が金曜のリストに残ったままの場合、
+// 金〜日のうちにアプリを開いた時点で月曜のリストへ繰り越す。
 // 手動で追加された行も対象。完了済みの行は移さない。
 // 移動先に同じ品目の行が既にある場合と、移動先で削除済み（skip）の場合は、
 // 移動先へは足さず元の行だけを削除する（二重に増やさないため）。
@@ -718,6 +774,8 @@ function renderOrder() {
     const short = num(it.reorder_point) - num(it.stock_qty);
     const shortText = short > 0 ? `あと ${fmtQty(short)}${esc(it.unit || "")} 不足` : "在庫が発注点以下です";
     const inList = todayOrderItemIds.has(it.id);
+    // 木曜は成松のカードに「金・土・日分までまかなう」警告を出す（表示のみ）
+    const cover = coverWarning(todayStr(), it.supplier);
     return `<div class="card">
       <div class="card-top">
         <div>
@@ -727,6 +785,7 @@ function renderOrder() {
         <div class="qty-box"><span class="qty-num low">${fmtQty(it.stock_qty)}</span><span class="qty-unit">${esc(it.unit || "")}</span></div>
       </div>
       <div class="order-short">${shortText}</div>
+      ${cover ? `<div class="cover-warn">⚠️ ${esc(cover.rowNote)}</div>` : ""}
       <div class="card-actions">
         <button class="btn-in" data-act="in" data-id="${it.id}" type="button">入庫 ＋</button>
         ${inList
@@ -796,6 +855,7 @@ function renderList() {
   }
   const clearBtn = $("list-clear-done");
   if (clearBtn) clearBtn.style.display = orderList.some((r) => r.done) ? "" : "none";
+  const viewDate = listDate || todayStr();
   const rowHtml = (r) => {
     const meta = [];
     if (r.kind === "order" && r.supplier) meta.push("仕入先: " + esc(r.supplier));
@@ -803,11 +863,14 @@ function renderList() {
     if (r.done && r.done_at) meta.push("完了 " + fmtDT(r.done_at));
     const qtyText = r.qty !== null && r.qty !== undefined
       ? `<span class="list-qty">${fmtQty(r.qty)}${esc(r.unit || "")}</span>` : "";
+    // 木曜のリストでは成松の行に「金・土・日分までまかなう」警告を付ける（表示のみ）
+    const cover = coverWarning(viewDate, rowSupplier(r));
     return `<div class="list-row${r.done ? " done" : ""}">
       <input type="checkbox" class="list-check" data-act="list-toggle" data-id="${r.id}" ${r.done ? "checked" : ""}>
       <div class="list-main" data-act="list-toggle-row" data-id="${r.id}">
         <div class="list-name">${esc(r.name)}${qtyText}</div>
         ${meta.length ? `<div class="list-meta">${meta.join(" ・ ")}</div>` : ""}
+        ${cover ? `<div class="cover-warn">⚠️ ${esc(cover.rowNote)}</div>` : ""}
       </div>
       <button class="btn-danger-inline" data-act="list-del" data-id="${r.id}" type="button">削除</button>
     </div>`;
@@ -818,8 +881,15 @@ function renderList() {
     return `<div class="pc-head">${title}（${rows.length}件）</div>` + rows.map(rowHtml).join("");
   };
   const html = groupHtml("order", "発注（業者へ）") + groupHtml("shopping", "買い出し");
-  $("list-groups").innerHTML = html ||
-    '<div class="empty">この日のリストはまだありません。下のフォームから追加できます</div>';
+  // 木曜のリストに成松の行がある場合だけ、上部に警告バナーを出す
+  const coverSuppliers = [...new Set(orderList.map(rowSupplier).filter(Boolean))];
+  const banners = coverSuppliers
+    .map((s) => coverWarning(viewDate, s))
+    .filter(Boolean)
+    .map((c) => `<div class="cover-banner">⚠️ ${esc(c.banner)}</div>`)
+    .join("");
+  $("list-groups").innerHTML = banners + (html ||
+    '<div class="empty">この日のリストはまだありません。下のフォームから追加できます</div>');
 }
 
 // リストの行テキスト（コピー用・画面表示共通の並び）

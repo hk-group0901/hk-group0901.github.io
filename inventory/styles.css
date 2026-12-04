@@ -147,6 +147,18 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
 /* ---------- 発注 ---------- */
 .order-short { font-size: 1.15rem; font-weight: 800; color: var(--red); margin-top: 6px; }
 
+/* ---------- まかなう警告（木曜の成松など、休業区間の直前） ---------- */
+.cover-banner {
+  background: rgba(232,161,58,.16); border: 2px solid #e8a13a; color: #ffc46b;
+  border-radius: var(--radius); padding: 16px; margin-bottom: 16px;
+  font-weight: 800; font-size: 1.02rem; line-height: 1.55;
+}
+.cover-warn {
+  margin-top: 8px; padding: 8px 12px;
+  background: rgba(232,161,58,.16); border: 1px solid #e8a13a; color: #ffc46b;
+  border-radius: 10px; font-weight: 800; font-size: .95rem; line-height: 1.45;
+}
+
 /* ---------- 棚卸し ---------- */
 .count-row { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
 .count-row input {
