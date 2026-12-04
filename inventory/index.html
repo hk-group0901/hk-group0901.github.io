@@ -6,14 +6,14 @@
 <title>辛麺屋 在庫管理</title>
 <meta name="description" content="辛麺屋 物語の在庫・発注・棚卸しアプリ">
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#171310">
+<meta name="theme-color" content="#14100E">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="styles.css">
 <script src="config.js"></script>
-<!-- Supabase JS クライアント (CDN) -->
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- Supabase JS クライアント（自己ホスト。CDN障害でもアプリが起動できるように） -->
+<script src="supabase.min.js"></script>
 </head>
 <body>
 
@@ -27,6 +27,12 @@
   </header>
 
   <main id="main">
+    <!-- 読み込み失敗時の表示（再試行） -->
+    <div id="load-error" class="load-error" style="display:none">
+      <p>読み込みに失敗しました。通信環境を確認して、もう一度お試しください。</p>
+      <button class="btn-accent" id="load-retry" type="button">再読み込み</button>
+    </div>
+
     <!-- ===== 在庫 ===== -->
     <section id="tab-stock" class="tab active">
       <div class="stock-value" id="stock-value" style="display:none"></div>
@@ -52,6 +58,7 @@
     <!-- ===== 履歴 ===== -->
     <section id="tab-history" class="tab">
       <div id="history-list"></div>
+      <button class="btn-ghost" id="btn-history-more" type="button" style="display:none;width:100%;margin-top:10px">もっと見る</button>
     </section>
 
     <!-- ===== 仕入れ ===== -->
@@ -151,7 +158,7 @@
         <input id="edit-supplier" type="text" maxlength="60" placeholder="例：株式会社成松">
       </div>
       <div class="field">
-        <label for="edit-rp">発注点（空欄＝アラートなし）</label>
+        <label for="edit-rp">発注点（空欄または0＝アラートなし）</label>
         <input id="edit-rp" type="number" inputmode="decimal" step="any" min="0" placeholder="例：2">
       </div>
       <div class="field">
@@ -184,7 +191,7 @@
       </div>
       <div class="field">
         <label for="pur-supplier">仕入先</label>
-        <input id="pur-supplier" type="text" maxlength="60" placeholder="例：株式会社成松">
+        <input id="pur-supplier" type="text" maxlength="60" placeholder="例：株式会社成松" list="supplier-list">
       </div>
       <div class="field">
         <label for="pur-total">合計金額（円・税込）</label>
@@ -216,7 +223,7 @@
     <form id="pc-form">
       <div class="field">
         <label for="pc-supplier">仕入先</label>
-        <input id="pc-supplier" type="text" maxlength="60" placeholder="例：株式会社成松">
+        <input id="pc-supplier" type="text" maxlength="60" placeholder="例：株式会社成松" list="supplier-list">
       </div>
       <div class="field">
         <label for="pc-notice-date">お知らせの日付</label>
@@ -234,6 +241,9 @@
     </form>
   </div>
 </div>
+
+<!-- 仕入先の候補（品目マスタと過去の仕入れから app.js が流し込む） -->
+<datalist id="supplier-list"></datalist>
 
 <div id="toast" class="toast"></div>
 

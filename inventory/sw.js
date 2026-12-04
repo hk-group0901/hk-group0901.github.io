@@ -2,13 +2,14 @@
    - 静的ファイルのキャッシュ（オフラインでも画面が開けるように）
    - Supabase への通信はキャッシュしない
    バージョンを上げたら CACHE_NAME を変えること。 */
-const CACHE_NAME = "karamenya-inventory-v7";
+const CACHE_NAME = "karamenya-inventory-v8";
 const STATIC_FILES = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./config.js",
+  "./supabase.min.js",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
@@ -34,6 +35,20 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   // Supabase への通信はキャッシュしない
   if (url.hostname.endsWith("supabase.co")) return;
+  // config.js は network-first（接続先の変更が古いキャッシュで残らないように。
+  // 通信できない時だけキャッシュを使う）
+  if (url.origin === self.location.origin && url.pathname.endsWith("/config.js")) {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          return res;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
   event.respondWith(
     caches.match(event.request).then((cached) => cached || fetch(event.request))
   );

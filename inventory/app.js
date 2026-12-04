@@ -23,6 +23,9 @@ const TYPE_LABEL = { in: "入庫", out: "使用", stocktake: "棚卸し", adjust
 
 let items = [];       // inventory_items（active のみ）
 let events = [];      // stock_events（新しい順）
+let eventsLimit = 200; // 履歴の取得件数（「もっと見る」で増やす）
+let eventsHasMore = false; // 履歴がまだ残っているか
+let supplierNames = []; // 仕入先候補（品目マスタ＋過去の仕入れ・価格変更から）
 let qtyTarget = null; // 数量モーダルの対象 {item, type}
 let editTarget = null; // 編集モーダルの対象（null=新規）
 let purchases = [];   // purchases（表示中の月）+ items をぶら下げた形
@@ -71,7 +74,13 @@ function guardEnd(key, btn) {
   submitting[key] = false;
   if (btn) btn.disabled = false;
 }
-const isLow = (it) => it.reorder_point !== null && it.reorder_point !== undefined && num(it.stock_qty) <= num(it.reorder_point);
+// 発注点は 0 より大きい場合だけアラート対象（0 と空欄＝アラートなし）
+const isLow = (it) => it.reorder_point !== null && it.reorder_point !== undefined && num(it.reorder_point) > 0 && num(it.stock_qty) <= num(it.reorder_point);
+// 検索用の正規化：全角/半角（NFKC）と、ひらがな⇔カタカナの表記ゆれを吸収する
+const normSearch = (s) => String(s ?? "")
+  .normalize("NFKC")
+  .replace(/[ぁ-ん]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
+  .toLowerCase();
 const sortedItems = () => [...items].sort((a, b) => {
   const ca = CAT_ORDER.indexOf(a.category), cb = CAT_ORDER.indexOf(b.category);
   if (ca !== cb) return ca - cb;
@@ -83,12 +92,13 @@ const sortedItems = () => [...items].sort((a, b) => {
 async function loadAll() {
   const [ri, re] = await Promise.all([
     sb.from("inventory_items").select("*").eq("active", true).order("sort_order", { ascending: true }),
-    sb.from("stock_events").select("*, inventory_items(name, unit)").order("created_at", { ascending: false }).limit(200)
+    sb.from("stock_events").select("*, inventory_items(name, unit)").order("created_at", { ascending: false }).limit(eventsLimit)
   ]);
   if (ri.error) { toast("品目の読み込みに失敗しました：" + ri.error.message); throw ri.error; }
   if (re.error) { toast("履歴の読み込みに失敗しました：" + re.error.message); throw re.error; }
   items = ri.data || [];
   events = re.data || [];
+  eventsHasMore = events.length >= eventsLimit;
   if (!purMonth) purMonth = monthOf(new Date());
   // 価格変更：読み込んで、適用日が来ているものを単価へ自動反映する
   await loadPriceChanges();
@@ -96,12 +106,47 @@ async function loadAll() {
   if (appliedCount > 0) {
     const { data } = await sb.from("inventory_items").select("*").eq("active", true).order("sort_order", { ascending: true });
     if (data) items = data;
-    const { data: ev } = await sb.from("stock_events").select("*, inventory_items(name, unit)").order("created_at", { ascending: false }).limit(200);
-    if (ev) events = ev;
+    const { data: ev } = await sb.from("stock_events").select("*, inventory_items(name, unit)").order("created_at", { ascending: false }).limit(eventsLimit);
+    if (ev) { events = ev; eventsHasMore = events.length >= eventsLimit; }
     toast(`価格変更を ${appliedCount} 件、単価に反映しました`);
   }
   await loadPurchases();
+  await loadSupplierNames();
   renderAll();
+}
+
+// 仕入先の候補：品目マスタの仕入先＋過去の仕入れ・価格変更に出てきた仕入先名
+async function loadSupplierNames() {
+  const names = new Set();
+  for (const it of items) if (it.supplier) names.add(it.supplier);
+  const [rp, rc] = await Promise.all([
+    sb.from("purchases").select("supplier"),
+    sb.from("price_changes").select("supplier")
+  ]);
+  if (rp.data) for (const r of rp.data) if (r.supplier) names.add(r.supplier);
+  if (rc.data) for (const r of rc.data) if (r.supplier) names.add(r.supplier);
+  supplierNames = [...names].sort((a, b) => a.localeCompare(b, "ja"));
+  renderSupplierList();
+}
+function renderSupplierList() {
+  const dl = $("supplier-list");
+  if (!dl) return;
+  dl.innerHTML = supplierNames.map((n) => `<option value="${esc(n)}">`).join("");
+}
+
+// 履歴の「もっと見る」：取得件数を増やして再取得する
+async function loadMoreHistory(btn) {
+  if (!guardStart("history-more", btn)) return;
+  try {
+    eventsLimit += 200;
+    const { data, error } = await sb.from("stock_events")
+      .select("*, inventory_items(name, unit)")
+      .order("created_at", { ascending: false }).limit(eventsLimit);
+    if (error) { toast("履歴の読み込みに失敗しました：" + error.message); return; }
+    events = data || [];
+    eventsHasMore = events.length >= eventsLimit;
+    renderHistory();
+  } finally { guardEnd("history-more", btn); }
 }
 
 // 在庫数の変更＋イベント記録は DB の RPC apply_stock_change が同一トランザクションで行う。
@@ -138,7 +183,7 @@ function itemCard(it) {
   const low = isLow(it);
   const meta = [];
   if (it.supplier) meta.push("仕入先: " + esc(it.supplier));
-  if (it.reorder_point !== null && it.reorder_point !== undefined) meta.push(`発注点 ${fmtQty(it.reorder_point)}${esc(it.unit || "")}`);
+  if (it.reorder_point !== null && it.reorder_point !== undefined && num(it.reorder_point) > 0) meta.push(`発注点 ${fmtQty(it.reorder_point)}${esc(it.unit || "")}`);
   if (it.unit_price !== null && it.unit_price !== undefined) meta.push(`単価 ${fmtYen(it.unit_price)}`);
   return `<div class="card">
     <div class="card-top">
@@ -174,9 +219,9 @@ function renderStockValue() {
 }
 function renderStock() {
   renderStockValue();
-  const q = $("search").value.trim();
+  const q = normSearch($("search").value.trim());
   let list = sortedItems();
-  if (q) list = list.filter((it) => it.name.includes(q) || (it.supplier || "").includes(q));
+  if (q) list = list.filter((it) => normSearch(it.name).includes(q) || normSearch(it.supplier || "").includes(q));
   if (!list.length) { $("stock-list").innerHTML = '<div class="empty">品目がありません</div>'; return; }
   let html = "", lastCat = null;
   for (const it of list) {
@@ -188,7 +233,15 @@ function renderStock() {
 
 // ---------- 描画：発注 ----------
 function renderOrder() {
-  const lows = sortedItems().filter(isLow);
+  // 不足の深刻さ順：不足数÷発注点 の割合が大きい順、次いで不足数が多い順
+  const lows = sortedItems().filter(isLow).sort((a, b) => {
+    const shortA = num(a.reorder_point) - num(a.stock_qty);
+    const shortB = num(b.reorder_point) - num(b.stock_qty);
+    const ratioA = shortA / num(a.reorder_point);
+    const ratioB = shortB / num(b.reorder_point);
+    if (ratioB !== ratioA) return ratioB - ratioA;
+    return shortB - shortA;
+  });
   const badge = $("order-badge");
   badge.style.display = lows.length ? "" : "none";
   badge.textContent = lows.length;
@@ -237,6 +290,8 @@ function renderCount() {
 
 // ---------- 描画：履歴 ----------
 function renderHistory() {
+  const moreBtn = $("btn-history-more");
+  if (moreBtn) moreBtn.style.display = eventsHasMore ? "" : "none";
   if (!events.length) { $("history-list").innerHTML = '<div class="empty">履歴はまだありません</div>'; return; }
   $("history-list").innerHTML = events.map((ev) => {
     const name = ev.inventory_items ? ev.inventory_items.name : "(品目)";
@@ -514,7 +569,7 @@ function addPurRow(data) {
         <input type="checkbox" class="pr-reg-check" checked> 品目として登録する（次回から自動で紐づきます）
       </label>
       <div class="pr-reg-fields">
-        <input class="pr-reg-unit" type="text" placeholder="単位" value="個">
+        <input class="pr-reg-unit" type="text" placeholder="単位" value="${esc(d.unit ?? "個")}">
         <select class="pr-reg-cat">
           ${CAT_ORDER.map((c) => `<option value="${esc(c)}"${c === "その他" ? " selected" : ""}>${esc(c)}</option>`).join("")}
         </select>
@@ -588,17 +643,55 @@ function showAiError(rawMsg) {
   }
 }
 
-// 写真 → Storage アップロード → Edge Function で読み取り
+// アップロード前の画像縮小：長辺1600px以下にし、JPEG に変換してから上げる。
+// そのまま上げると数MB級の写真で読み取りが遅く・失敗しやすいため。
+// HEIC も（ブラウザが表示できる環境では）JPEG 化される。
+// 変換できなかった場合は null を返し、呼び出し側は元のファイルをそのまま使う。
+async function resizeForUpload(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = reject;
+      img.src = url;
+    });
+    const MAX = 1600;
+    const scale = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    return blob || null;
+  } catch (_) {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// 写真 →（縮小して）Storage アップロード → Edge Function で読み取り
 // 読み取りに失敗した写真は Storage に残さない（孤児対策）。
+// 読み取りは60秒でタイムアウトにして、画面が固まらないようにする。
 // 応答が null・想定外の形でも例外で固まらないよう try/catch で包む。
 async function handlePhotoFile(file) {
   if (!file) return;
-  openPurchaseForm("写真をアップロードしています…");
-  const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+  openPurchaseForm("写真を準備しています…");
+  let uploadBody = file;
+  let ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+  let contentType = file.type || "image/jpeg";
+  const resized = await resizeForUpload(file);
+  if (resized) { uploadBody = resized; ext = "jpg"; contentType = "image/jpeg"; }
   const path = `app/${Date.now()}.${ext}`;
   try {
+    $("pur-status").textContent = "写真をアップロードしています…";
     const { error: upErr } = await sb.storage.from("purchase-photos")
-      .upload(path, file, { contentType: file.type || "image/jpeg" });
+      .upload(path, uploadBody, { contentType });
     if (upErr) {
       $("pur-status").textContent = "アップロードに失敗しました：" + upErr.message;
       toast("写真のアップロードに失敗しました");
@@ -609,9 +702,14 @@ async function handlePhotoFile(file) {
     prev.src = URL.createObjectURL(file);
     prev.style.display = "";
     $("pur-status").textContent = "AIが読み取っています…（少し待ちます）";
-    const { data, error } = await sb.functions.invoke("read-purchase-photo", {
+    // 60秒でタイムアウト（応答が返らないまま固まるのを防ぐ）
+    const invokePromise = sb.functions.invoke("read-purchase-photo", {
       body: { photo_path: path },
     });
+    invokePromise.catch(() => { /* タイムアウト後に遅れて失敗しても無視する */ });
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("読み取りがタイムアウトしました（60秒）。通信環境を確認して、もう一度お試しください")), 60000));
+    const { data, error } = await Promise.race([invokePromise, timeoutPromise]);
     if (error) {
       // 関数の応答ボディ（{ error: ... }）が取れればそちらを優先する
       let msg = error.message || String(error);
@@ -905,7 +1003,7 @@ async function applyPriceChange(pc) {
     const { error: eErr } = await sb.from("stock_events").insert({
       item_id: pc.item_id, type: "adjust", delta: 0,
       before_qty: curQty, after_qty: curQty,
-      note: `価格変更：単価 ${oldPrice === null || oldPrice === undefined ? "未設定" : fmtYen(oldPrice)} → ${fmtYen(newPrice)}（適用日 ${pc.effective_date}）`,
+      note: `価格変更：単価 ${oldPrice === null || oldPrice === undefined ? "未設定" : fmtYen(oldPrice)} → ${fmtYen(newPrice)}（${pc.effective_date ? `適用日 ${pc.effective_date}` : "適用日未定・手動反映"}）`,
       created_by: null
     });
     if (eErr) toast("履歴への記録に失敗しました：" + eErr.message);
@@ -918,11 +1016,12 @@ async function applyPriceChange(pc) {
 }
 
 // 適用日が来ている未適用分をまとめて反映。反映できた件数を返す。
+// 適用日未定（effective_date が null）の行は対象外（日付が入ってから反映する）。
 async function applyDuePriceChanges() {
   const today = todayStr();
   let count = 0;
   for (const pc of priceChanges) {
-    if (!pc.applied && pc.item_id && pc.effective_date <= today) {
+    if (!pc.applied && pc.item_id && pc.effective_date && pc.effective_date <= today) {
       if (await applyPriceChange(pc)) count++;
     }
   }
@@ -948,6 +1047,8 @@ function renderPriceChanges() {
     if (pc.applied) {
       const ad = pc.applied_at ? new Date(pc.applied_at) : null;
       status = `<span class="pc-chip applied">適用済み${ad ? `（${ad.getMonth() + 1}/${ad.getDate()}）` : ""}</span>`;
+    } else if (!pc.effective_date) {
+      status = `<span class="pc-chip warn">適用日未定</span>`;
     } else if (!pc.item_id) {
       status = `<span class="pc-chip warn">品目と一致しません</span>`;
     } else {
@@ -959,7 +1060,7 @@ function renderPriceChanges() {
       <div class="card-top">
         <div>
           <div class="item-name">${esc(pc.item_name)}</div>
-          <div class="item-meta">${pc.supplier ? "仕入先: " + esc(pc.supplier) + " ・ " : ""}適用開始： ${fmtDateJP(pc.effective_date)}</div>
+          <div class="item-meta">${pc.supplier ? "仕入先: " + esc(pc.supplier) + " ・ " : ""}適用開始： ${pc.effective_date ? fmtDateJP(pc.effective_date) : "未定"}</div>
         </div>
         <div class="qty-box"><div class="pc-price">${priceLine}</div>${status}</div>
       </div>
@@ -969,6 +1070,11 @@ function renderPriceChanges() {
           ${sortedItems().map((it) => `<option value="${it.id}"${it.name === pc.item_name ? " selected" : ""}>${esc(it.name)}</option>`).join("")}
         </select>
         <button class="btn-small" data-act="pc-link" data-id="${pc.id}" type="button">紐づける</button>
+      </div>` : ""}
+      ${!pc.applied ? `<div class="pc-date-edit">
+        <label>適用開始日</label>
+        <input type="date" id="pc-date-${pc.id}" value="${esc(pc.effective_date || "")}">
+        <button class="btn-small" data-act="pc-date" data-id="${pc.id}" type="button">日付を保存</button>
       </div>` : ""}
       <div class="pur-card-foot">
         ${!pc.applied && pc.item_id ? `<button class="btn-small" data-act="pc-apply" data-id="${pc.id}" type="button">今すぐ反映</button>` : ""}
@@ -983,13 +1089,34 @@ function renderPriceChanges() {
 }
 
 async function deletePriceChange(pc) {
-  if (!confirm(`価格変更「${pc.item_name}（${fmtDateJP(pc.effective_date)}から ${fmtYen(pc.new_unit_price)}）」を削除しますか？`)) return;
+  const dateText = pc.effective_date ? `${fmtDateJP(pc.effective_date)}から` : "適用日未定";
+  if (!confirm(`価格変更「${pc.item_name}（${dateText} ${fmtYen(pc.new_unit_price)}）」を削除しますか？`)) return;
   const { error } = await sb.from("price_changes").delete().eq("id", pc.id);
   if (error) { toast("削除に失敗しました：" + error.message); return; }
   if (pc.photo_path) await removePhoto(pc.photo_path);
   toast("削除しました");
   await loadPriceChanges();
   renderPriceChanges();
+}
+
+// 価格変更行の適用開始日を、一覧から後入力・変更する。
+// 日付が入って適用日が来ていれば、その場で単価へ反映する。
+async function savePriceChangeDate(pc) {
+  const input = $("pc-date-" + pc.id);
+  const value = input ? input.value : "";
+  if (!value) { toast("適用開始日を入れてください"); return; }
+  const { error } = await sb.from("price_changes")
+    .update({ effective_date: value }).eq("id", pc.id);
+  if (error) { toast("適用日の保存に失敗しました：" + error.message); return; }
+  pc.effective_date = value;
+  toast(`「${pc.item_name}」の適用開始日を ${fmtDateJP(value)} にしました`);
+  const appliedCount = await applyDuePriceChanges();
+  if (appliedCount > 0) {
+    toast(`適用日が来ている ${appliedCount} 件を単価に反映しました`);
+    await loadAll();
+  } else {
+    renderPriceChanges();
+  }
 }
 
 // 未一致の価格変更行を、選んだ品目に紐づける。紐づけ後は通常の適用フローが効く。
@@ -1025,7 +1152,7 @@ function addPcRow(data) {
       <button class="pr-del" type="button" title="この行を消す">×</button>
     </div>
     <div class="pc-date-row">
-      <label>適用開始日</label>
+      <label>適用開始日（未定なら空欄）</label>
       <input class="pc-date" type="date" value="${esc(d.effective_date ?? "")}">
     </div>
     <div class="pr-match">${matched ? `既存の品目「${esc(matched.name)}」と一致しています` : ""}</div>`;
@@ -1071,19 +1198,21 @@ async function submitPcInner() {
     const oldRaw = row.querySelector(".pc-old").value;
     const newRaw = row.querySelector(".pc-new").value;
     const eff = row.querySelector(".pc-date").value;
-    if (newRaw === "" || !eff) { invalid = true; return; }
+    // 新単価だけ必須。適用開始日は空欄（未定）でも登録でき、一覧から後で入れる。
+    // 1行の日付が読めなかったために通知全体が登録できない、という状態にしない。
+    if (newRaw === "") { invalid = true; return; }
     rows.push({
       item_id: row.dataset.itemId ? Number(row.dataset.itemId) : null,
       item_name: name,
       supplier,
       old_unit_price: oldRaw === "" ? null : num(oldRaw),
       new_unit_price: num(newRaw),
-      effective_date: eff,
+      effective_date: eff || null,
       photo_path: purPhotoPath,
       created_by: null
     });
   });
-  if (invalid) { toast("新単価と適用開始日は必ず入れてください"); return; }
+  if (invalid) { toast("新単価は必ず入れてください（適用開始日は空欄でも登録できます）"); return; }
   if (!rows.length) { toast("品目を入れてください"); return; }
   const { error } = await sb.from("price_changes").insert(rows);
   if (error) { toast("価格変更の登録に失敗しました：" + error.message); return; }
@@ -1122,6 +1251,11 @@ document.addEventListener("click", (e) => {
   if (btn.dataset.act === "pc-link") {
     const pc = priceChanges.find((x) => x.id === Number(btn.dataset.id));
     if (pc) linkPriceChangeItem(pc);
+    return;
+  }
+  if (btn.dataset.act === "pc-date") {
+    const pc = priceChanges.find((x) => x.id === Number(btn.dataset.id));
+    if (pc) savePriceChangeDate(pc);
     return;
   }
   if (btn.dataset.act === "pc-apply") {
@@ -1169,6 +1303,20 @@ $("edit-archive").addEventListener("click", archiveItem);
 $("qty-modal").addEventListener("click", (e) => { if (e.target === $("qty-modal")) closeQty(); });
 $("edit-modal").addEventListener("click", (e) => { if (e.target === $("edit-modal")) closeEdit(); });
 
+$("btn-history-more").addEventListener("click", (e) => loadMoreHistory(e.currentTarget));
+
 // ---------- 起動（ログインなしで即表示） ----------
-loadAll().catch((e) => console.error(e));
+// 読み込みに失敗したら、画面に失敗表示と「再読み込み」ボタンを出す。
+async function boot() {
+  const errBox = $("load-error");
+  try {
+    await loadAll();
+    if (errBox) errBox.style.display = "none";
+  } catch (e) {
+    console.error(e);
+    if (errBox) errBox.style.display = "";
+  }
+}
+$("load-retry").addEventListener("click", boot);
+boot();
 })();

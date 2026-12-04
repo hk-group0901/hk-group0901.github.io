@@ -217,7 +217,8 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
 }
 .modal-card {
   width: 100%; max-width: 520px; max-height: 92vh; overflow-y: auto;
-  background: #241B16; border-radius: 22px 22px 0 0; padding: 22px 20px 30px;
+  background: #241B16; border-radius: 22px 22px 0 0;
+  padding: 22px 20px calc(30px + env(safe-area-inset-bottom));
   border-top: 3px solid var(--brand);
 }
 .modal-title { font-size: 1.4rem; font-weight: 800; text-align: center; }
@@ -327,6 +328,14 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
   background: var(--bg); color: var(--ink);
   border: 2px solid var(--line); border-radius: 10px;
 }
+/* ---------- 起動時の読み込み失敗 ---------- */
+.load-error {
+  background: var(--card); border: 2px solid var(--red-deep);
+  border-radius: var(--radius); padding: 20px 18px; margin-bottom: 16px;
+  text-align: center;
+}
+.load-error p { margin: 0 0 14px; font-weight: 700; }
+
 .pc-link-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 .pc-link-row select {
   flex: 1; min-width: 0; padding: 11px; font-size: 1rem;
@@ -342,6 +351,16 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
   background: var(--bg); color: var(--ink);
   border: 2px solid var(--line); border-radius: 10px;
 }
+/* 一覧側の適用開始日の後入力・変更 */
+.pc-date-edit { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.pc-date-edit label { font-size: .9rem; color: var(--ink-sub); white-space: nowrap; }
+.pc-date-edit input {
+  flex: 1; min-width: 0; padding: 11px; font-size: 1rem;
+  background: var(--card2); color: var(--ink);
+  border: 2px solid var(--line); border-radius: 10px;
+}
+.pc-date-edit input:focus { outline: none; border-color: var(--accent); }
+.pc-date-edit .btn-small { white-space: nowrap; }
 
 /* ---------- トースト ---------- */
 .toast {
