@@ -1,0 +1,78 @@
+name: Run stock RPC SQL (apply_stock_change)
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write SQL file
+        run: |
+          cat > stock-rpc-schema.sql <<'EOF_STOCK_RPC_SQL'
+          -- 在庫変更を原子的に行うRPC（冪等に再実行可能）
+          -- 在庫数の更新と stock_events への記録を同一トランザクションで行い、
+          -- 行ロックで複数端末の同時操作による上書き（lost update）を防ぐ。
+          create or replace function public.apply_stock_change(
+            p_item_id bigint,
+            p_type text,
+            p_delta numeric default null,
+            p_set_qty numeric default null,
+            p_note text default null
+          ) returns numeric
+          language plpgsql
+          security definer
+          set search_path = public
+          as $$
+          declare
+            v_before numeric;
+            v_after numeric;
+          begin
+            if (p_delta is null) = (p_set_qty is null) then
+              raise exception 'p_delta と p_set_qty はどちらか一方だけ指定してください';
+            end if;
+            select stock_qty into v_before
+              from public.inventory_items
+              where id = p_item_id
+              for update;
+            if not found then
+              raise exception '品目が見つかりません: %', p_item_id;
+            end if;
+            if p_set_qty is not null then
+              v_after := p_set_qty;
+            else
+              v_after := greatest(0, v_before + p_delta);
+            end if;
+            update public.inventory_items set stock_qty = v_after where id = p_item_id;
+            insert into public.stock_events (item_id, type, delta, before_qty, after_qty, note)
+            values (p_item_id, p_type, v_after - v_before, v_before, v_after, p_note);
+            return v_after;
+          end;
+          $$;
+
+          revoke all on function public.apply_stock_change(bigint, text, numeric, numeric, text) from public;
+          grant execute on function public.apply_stock_change(bigint, text, numeric, numeric, text)
+            to anon, authenticated, service_role;
+          EOF_STOCK_RPC_SQL
+      - name: Run SQL via Management API
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+          sql = open("stock-rpc-schema.sql", encoding="utf-8").read()
+          print("SQL result:", run_query(sql)[:500])
+          verify = run_query(
+              "select count(*) as fn_count from pg_proc "
+              "where proname='apply_stock_change';")
+          print("Verify:", verify)
+          print("STOCK_RPC_SQL_DONE")
+          PYEOF
