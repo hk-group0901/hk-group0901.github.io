@@ -8,6 +8,14 @@
   下書きとして自動追加される。余る週は削除・数量調整して使う前提。
   削除した日は regular_order_skips に記録され、その日は自動で戻らない。
   リストは (list_date, item_id) の一意制約で二重登録を防ぐ（schema-regular-fix.sql）
+- 発注点以下の品目も、今日のリストへ自動追加される（note「発注点以下で自動追加」、
+  数量は不足数）。発注タブの「リストへ」を手で押さなくても、発注すべき品目が
+  その日の発注・買い出しリストに載るようにするため。削除した行は
+  regular_order_skips に記録され、その日は自動で戻らない（定期便と共用）
+- 仕入先の休業日（SUPPLIER_CLOSED：成松は土日休み）は、自動追加の追加先が
+  次の営業日になる。また、金〜日曜のリストに残った未完了の行は、土日のうちに
+  アプリを開いた時点で次の営業日（月曜）のリストへ繰り越される
+  （note に「成松は土日休みのため繰り越し」と付く。完了済みの行は移さない）
 - 品目の紐付け（仕入れ明細・価格変更・リスト追加）は matchItem で統一：
   完全一致→正規化一致（表記ゆれ＋空白除去）の順で照合し、正規化で複数候補が
   当たる場合は紐付けない
@@ -57,6 +65,7 @@ const loadErrorHtml = (act) => `<div class="load-error">
   <button class="btn-accent" data-act="${act}" type="button">再試行</button>
 </div>`;
 let regularEnsuredDates = new Set(); // 定期便の自動追加を確認済みの日付（同一セッション内の二重追加・削除直後の再追加を防ぐ）
+let lowStockEnsuredDates = new Set(); // 発注点以下の自動追加を確認済みの日付（同上）
 
 // 定期便：対象曜日に、その日のリストへ下書きとして自動追加する定義。
 // 固定発注ではなく「下書き」なので、余っている週は数量変更（削除→追加し直し）や
@@ -65,6 +74,14 @@ let regularEnsuredDates = new Set(); // 定期便の自動追加を確認済み�
 const REGULAR_ORDERS = [
   { itemName: "辛麺スープ", qty: 2, weekday: 5, kind: "order", note: "定期便" } // 毎週金曜、株式会社HAKUEN から2ケース
 ];
+
+// 仕入先の休業曜日：自動追加の追加先と、週末に残った行の繰り越しに使う。
+// days は getDay() の番号（0=日, 6=土）。note は繰り越しの行に付ける文言。
+// 対象を増やすときはここに行を足す。
+const SUPPLIER_CLOSED = {
+  "株式会社成松": { days: [0, 6], note: "成松は土日休みのため繰り越し" } // 土日休み
+};
+let carryOverDoneKeys = new Set(); // 繰り越し（移動）を確認済みの「仕入先@移動先日付」（同一セッション内で1回だけ）
 
 // ---------- ユーティリティ ----------
 const $ = (id) => document.getElementById(id);
@@ -262,31 +279,234 @@ async function ensureRegularOrders(date) {
   return added;
 }
 
-// その行が定期便の下書きかどうか（対象曜日＋対象品目で判定する）
-function isRegularOrderRow(row, dateStr) {
-  if (!row || row.item_id === null || row.item_id === undefined) return false;
-  const wd = new Date((dateStr || todayStr()) + "T00:00:00").getDay();
-  return REGULAR_ORDERS.some((rule) => {
-    if (rule.weekday !== wd) return false;
-    const item = matchItem(rule.itemName);
-    return item && item.id === row.item_id;
-  });
+// ---------- 仕入先の休業日と繰り越し（純粋関数） ----------
+const dateStrOf = (d) => `${monthOf(d)}-${String(d.getDate()).padStart(2, "0")}`;
+// 仕入先の休業日を避けた直近の営業日（その日が営業日ならその日、休業日なら翌営業日）。
+// 休業対象でない仕入先はそのまま返す。
+function nextBusinessDate(dateStr, supplier) {
+  const info = SUPPLIER_CLOSED[supplier];
+  if (!info) return dateStr;
+  const d = new Date(dateStr + "T00:00:00");
+  while (info.days.includes(d.getDay())) d.setDate(d.getDate() + 1);
+  return dateStrOf(d);
 }
-// 定期便行の削除を記録する（その日はもう自動で戻らないようにする）。失敗しても削除自体は止めない。
-async function recordRegularSkip(dateStr, itemId) {
+// その日以前で直近の営業日（その日が営業日ならその日、休業日なら前営業日）
+function lastBusinessDate(dateStr, supplier) {
+  const info = SUPPLIER_CLOSED[supplier];
+  if (!info) return dateStr;
+  const d = new Date(dateStr + "T00:00:00");
+  while (info.days.includes(d.getDay())) d.setDate(d.getDate() - 1);
+  return dateStrOf(d);
+}
+// a〜b の日付リスト（両端含む、a<=b 前提）
+function datesBetween(a, b) {
+  const out = [];
+  const d = new Date(a + "T00:00:00");
+  const end = new Date(b + "T00:00:00");
+  while (d <= end) { out.push(dateStrOf(d)); d.setDate(d.getDate() + 1); }
+  return out;
+}
+// 繰り越しの対象範囲：今日が仕入先の休業日なら { sources, target }、営業日なら null。
+// sources は「直近の営業日（例：金曜）〜今日」で、この範囲に残った未完了行が
+// target（次の営業日、例：月曜）へ移る。
+function carryOverWindow(today, supplier) {
+  const target = nextBusinessDate(today, supplier);
+  if (target === today) return null;
+  return { sources: datesBetween(lastBusinessDate(today, supplier), today), target };
+}
+// 繰り越し時の1行の扱い（純粋関数）：
+// - 完了済み・品目不明・休業対象でない仕入先の品目 → null（何もしない）
+// - 移動先に同じ品目の行が既にある、または移動先で削除済み（skip）
+//   → "drop"（移動先へは足さず、元の行だけ削除する）
+// - それ以外 → "move"（移動先へ複写して元の行を削除する）
+function carryOverAction(row, item, targetItemIds, targetSkipIds) {
+  if (!row || row.done) return null;
+  if (!item || !SUPPLIER_CLOSED[item.supplier]) return null;
+  if (targetItemIds && targetItemIds.has(row.item_id)) return "drop";
+  if (targetSkipIds && targetSkipIds.has(row.item_id)) return "drop";
+  return "move";
+}
+// 繰り越し後の note：元の note に繰り越し文言を付ける（既に含まれていればそのまま）
+function carryOverNote(origNote, info) {
+  if (!info) return origNote || null;
+  if (!origNote) return info.note;
+  return origNote.includes(info.note) ? origNote : `${origNote}（${info.note}）`;
+}
+
+// 発注点以下の自動追加判定（純粋関数）
+// item: 品目マスタの1件、rows: 追加先の日の既存行、skipItemIds: 追加先の日の削除記録の品目id集合、
+// carryNote: 追加先が休業日繰り越しの場合の文言（繰り越しでない場合は null）。
+// 追加すべきなら insert 用の行オブジェクト、不要なら null を返す。
+// - 発注点以下でない品目（発注点0・未設定を含む）は追加しない（isLow で判定）
+// - 追加先の日に同じ品目の行が既にあれば（完了済みでも）追加しない
+// - 追加先の日に削除された品目は追加しない
+// - 数量は不足数（発注点−現在庫、最低1）
+function lowStockRow(item, rows, skipItemIds, dateStr, carryNote) {
+  if (!item) return null;
+  if (!isLow(item)) return null;
+  if (skipItemIds && skipItemIds.has(item.id)) return null;
+  if ((rows || []).some((r) => r.item_id === item.id)) return null;
+  return {
+    list_date: dateStr,
+    item_id: item.id,
+    name: item.name,
+    qty: Math.max(1, num(item.reorder_point) - num(item.stock_qty)),
+    unit: item.unit || null,
+    kind: "order",
+    supplier: item.supplier || null,
+    note: carryNote ? `発注点以下で自動追加（${carryNote}）` : "発注点以下で自動追加"
+  };
+}
+
+// 発注点以下の品目を、その日のリストへ自動で追加する。
+// 発注タブの「リストへ」を手で押さなくても、発注すべき品目がその日の
+// 発注・買い出しリストに載るようにするためのもの。
+// 追加先は原則「今日」だが、仕入先が休業日の場合は次の営業日のリストへ入れる
+// （成松は土日休みなので、土日に検出した分は月曜のリストへ）。
+// skip（削除済み）判定は追加先の日付で効かせる。
+// 判定はリスト読み込みのタイミングで、同一セッションでは追加先の日付ごとに1回だけ
+// （削除した行が同じセッションの再読み込みで即座に戻らないようにするため。
+//   別端末・再起動時は DB の削除記録（regular_order_skips）で判定される）。
+// 定期便の自動追加の後に呼ばれる前提で、定期便で入った行は既存行として
+// 扱われるため、同じ品目が二重に入ることはない（一意制約でも防がれる）。
+// 付随処理なので失敗しても例外は投げない。
+// 戻り値：1行でも追加したら true
+async function ensureLowStockOrders() {
+  const today = todayStr();
+  if (!items.length) return false; // 品目未読み込みのうちは判定せず、次回に回す
+  // 追加先の日付ごとに品目を分ける（休業日の仕入先だけ翌営業日へずれる）
+  const groups = new Map(); // 追加先日付 -> [item]
+  for (const item of items) {
+    if (!isLow(item)) continue;
+    const target = nextBusinessDate(today, item.supplier);
+    if (!groups.has(target)) groups.set(target, []);
+    groups.get(target).push(item);
+  }
+  let added = false;
+  for (const [target, groupItems] of groups) {
+    if (lowStockEnsuredDates.has(target)) continue;
+    lowStockEnsuredDates.add(target);
+    try {
+      // スタッフが削除した品目は、追加先の日は自動で戻さない（regular_order_skips を確認）
+      const { data: skipRows } = await sb.from("regular_order_skips")
+        .select("item_id").eq("list_date", target);
+      const skipItemIds = new Set((skipRows || []).map((r) => r.item_id));
+      // 追加直前に最新状態を取り直して重複を確認する
+      const { data, error } = await sb.from("order_list_items")
+        .select("id, item_id").eq("list_date", target);
+      if (error) { console.error("発注点以下の重複確認に失敗:", error); continue; }
+      const rows = data || [];
+      for (const item of groupItems) {
+        const info = SUPPLIER_CLOSED[item.supplier];
+        const carryNote = target !== today && info ? info.note : null;
+        const row = lowStockRow(item, rows, skipItemIds, target, carryNote);
+        if (!row) continue;
+        const { error: iErr } = await sb.from("order_list_items").insert(row);
+        if (iErr) {
+          // (list_date, item_id) の一意制約違反は、他端末が先に追加しただけなので正常扱い
+          if (iErr.code === "23505") { added = true; rows.push({ item_id: item.id }); continue; }
+          console.error("発注点以下の自動追加に失敗:", iErr); continue;
+        }
+        rows.push({ item_id: item.id });
+        added = true;
+      }
+    } catch (e) {
+      console.error("発注点以下の自動追加に失敗:", e);
+    }
+  }
+  return added;
+}
+
+// 休業日の仕入先の未完了行が週末のリストに残っていたら、次の営業日のリストへ移す。
+// 例：成松（土日休み）の行が金曜の営業終了後に残ったまま土日を迎えた場合、
+// 土日のうちにアプリを開いた時点で月曜のリストへ繰り越す。
+// 手動で追加された行も対象。完了済みの行は移さない。
+// 移動先に同じ品目の行が既にある場合と、移動先で削除済み（skip）の場合は、
+// 移動先へは足さず元の行だけを削除する（二重に増やさないため）。
+// 同一セッションでは「仕入先×移動先日付」ごとに1回だけ判定する。
+// 付随処理なので失敗しても例外は投げない。
+// 戻り値：1行でも移動・削除したら true
+async function migrateClosedSupplierRows() {
+  if (!items.length) return false;
+  const today = todayStr();
+  let changed = false;
+  for (const supplier of Object.keys(SUPPLIER_CLOSED)) {
+    const win = carryOverWindow(today, supplier);
+    if (!win) continue; // 今日が営業日なら繰り越し不要
+    const key = supplier + "@" + win.target;
+    if (carryOverDoneKeys.has(key)) continue;
+    carryOverDoneKeys.add(key);
+    const info = SUPPLIER_CLOSED[supplier];
+    try {
+      const { data: srcRows, error } = await sb.from("order_list_items")
+        .select("*").in("list_date", win.sources).eq("done", false);
+      if (error) { console.error("繰り越し対象の取得に失敗:", error); continue; }
+      const targets = (srcRows || []).filter((r) => {
+        const it = items.find((x) => x.id === r.item_id);
+        return it && it.supplier === supplier;
+      });
+      if (!targets.length) continue;
+      // 移動先の既存行と削除記録（skip）を先に把握する（skip は移動先の日付で効かせる）
+      const { data: tRows } = await sb.from("order_list_items")
+        .select("id, item_id").eq("list_date", win.target);
+      const targetItemIds = new Set((tRows || [])
+        .map((r) => r.item_id).filter((v) => v !== null && v !== undefined));
+      const { data: skipRows } = await sb.from("regular_order_skips")
+        .select("item_id").eq("list_date", win.target);
+      const targetSkipIds = new Set((skipRows || []).map((r) => r.item_id));
+      for (const r of targets) {
+        const item = items.find((x) => x.id === r.item_id);
+        const action = carryOverAction(r, item, targetItemIds, targetSkipIds);
+        if (!action) continue;
+        if (action === "move") {
+          const { error: iErr } = await sb.from("order_list_items").insert({
+            list_date: win.target,
+            item_id: r.item_id,
+            name: r.name,
+            qty: r.qty,
+            unit: r.unit,
+            kind: r.kind,
+            supplier: r.supplier,
+            note: carryOverNote(r.note, info)
+          });
+          // 一意制約違反は、他端末が先に移しただけなので移動済みとして扱う。
+          // それ以外の失敗では元の行を消さない（行を失わないため）。
+          if (iErr && iErr.code !== "23505") {
+            console.error("繰り越しの追加に失敗:", iErr); continue;
+          }
+          targetItemIds.add(r.item_id);
+        }
+        const { error: dErr } = await sb.from("order_list_items").delete().eq("id", r.id);
+        if (dErr) { console.error("繰り越し元の削除に失敗:", dErr); continue; }
+        changed = true;
+      }
+    } catch (e) {
+      console.error("繰り越しに失敗:", e);
+    }
+  }
+  return changed;
+}
+
+// リスト行の削除を記録する（その日はその品目が自動追加で戻らないようにする）。
+// 定期便の自動追加と、発注点以下の自動追加の両方がこの記録を見る。
+// 失敗しても削除自体は止めない。
+async function recordListSkip(dateStr, itemId) {
   try {
     const { error } = await sb.from("regular_order_skips")
       .upsert({ list_date: dateStr, item_id: itemId },
         { onConflict: "list_date,item_id", ignoreDuplicates: true });
-    if (error) console.error("定期便の削除記録に失敗:", error);
+    if (error) console.error("リスト削除の記録に失敗:", error);
   } catch (e) {
-    console.error("定期便の削除記録に失敗:", e);
+    console.error("リスト削除の記録に失敗:", e);
   }
 }
 
 async function loadList() {
   if (!listDate) listDate = todayStr();
   const date = listDate;
+  // 休業日の仕入先（成松など）の未完了行が週末に残っていたら、次の営業日へ
+  // 繰り越してから読み込む（表示が移動後の状態になるように先にやる）
+  const carried = await migrateClosedSupplierRows();
   const { data, error } = await sb.from("order_list_items")
     .select("*").eq("list_date", date)
     .order("created_at", { ascending: true });
@@ -301,16 +521,28 @@ async function loadList() {
   orderList = data || [];
   // 表示日が今日なら、発注タブの「追加済み」判定も手元の行から合わせておく
   if (date === todayStr()) syncTodayOrderIds();
+  // 繰り越しで今日の行が変わったのに別の日を見ている場合は、発注タブの
+  // 「追加済み」判定だけを最新に合わせる
+  if (carried && date !== todayStr()) await loadTodayOrderIds();
   // 定期便（金曜の辛麺スープ等）の下書きを自動追加する。追加したら取り直す
-  if (await ensureRegularOrders(date)) {
-    const { data: fresh } = await sb.from("order_list_items")
-      .select("*").eq("list_date", date)
-      .order("created_at", { ascending: true });
-    // 取得中に表示日が切り替わっていたら、手元の行は差し替えない
-    if (fresh && listDate === date) {
-      orderList = fresh;
-      if (date === todayStr()) syncTodayOrderIds();
-    }
+  if (await ensureRegularOrders(date)) await refetchListRows(date);
+  // 発注点以下の品目を自動追加する（追加先は今日。ただし休業日の仕入先は
+  // 次の営業日のリストへ）。今日を表示中なら取り直し、それ以外の日を
+  // 見ている場合は発注タブの「追加済み」判定だけを最新に合わせる
+  if (await ensureLowStockOrders()) {
+    if (date === todayStr()) await refetchListRows(date);
+    else await loadTodayOrderIds();
+  }
+}
+// 表示中の日付の行を取り直して手元に反映する（自動追加の直後に使う）。
+// 取得中に表示日が切り替わっていたら、手元の行は差し替えない。
+async function refetchListRows(date) {
+  const { data: fresh } = await sb.from("order_list_items")
+    .select("*").eq("list_date", date)
+    .order("created_at", { ascending: true });
+  if (fresh && listDate === date) {
+    orderList = fresh;
+    if (date === todayStr()) syncTodayOrderIds();
   }
 }
 function syncTodayOrderIds() {
@@ -653,8 +885,9 @@ async function toggleListDone(row, checked) {
 async function deleteListRow(row) {
   const { error } = await sb.from("order_list_items").delete().eq("id", row.id);
   if (error) { toastError("削除に失敗しました：" + error.message + "。" + RETRY_HINT); return; }
-  // 定期便の下書きを消した日は、削除したことを記録して自動で戻らないようにする
-  if (isRegularOrderRow(row, listDate)) await recordRegularSkip(listDate, row.item_id);
+  // 品目に紐づく行を消した日は、削除したことを記録して自動で戻らないようにする
+  // （定期便・発注点以下の自動追加の両方が対象。手動で足し直すことはできる）
+  if (row.item_id !== null && row.item_id !== undefined) await recordListSkip(listDate, row.item_id);
   if (listDate === todayStr()) syncTodayOrderIdsFromDelete(row);
   await loadList();
   renderList();
@@ -670,9 +903,10 @@ function syncTodayOrderIdsFromDelete(row) {
 async function clearDoneList(btn) {
   if (!guardStart("list-clear", btn)) return;
   try {
-    // 完了した定期便行も消える場合は、削除の記録を残して自動で戻らないようにする
+    // 完了した行も消える場合は、品目に紐づく行について削除の記録を残して
+    // 自動で戻らないようにする（定期便・発注点以下の自動追加の両方が対象）
     for (const r of orderList) {
-      if (r.done && isRegularOrderRow(r, listDate)) await recordRegularSkip(listDate, r.item_id);
+      if (r.done && r.item_id !== null && r.item_id !== undefined) await recordListSkip(listDate, r.item_id);
     }
     const { error } = await sb.from("order_list_items").delete()
       .eq("list_date", listDate).eq("done", true);
