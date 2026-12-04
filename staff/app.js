@@ -905,18 +905,38 @@ return!!s && (s.pay_type === "salary" || (s.cross_allowance || 0) > 0);
 // 出勤タップのみ社員の表示カットオフ（2026-12-04追加）。
 // 彼らは退勤を押さないため、出勤中表示が深夜まで残り続けてしまう。
 // 22:00〜翌5:00（営業日の深夜帯）は、打刻ボード系の表示（出勤中一覧・
-// 勤務中カウント・名前カード）から外す。あくまで表示だけの制御で、
-// 打刻レコードや打刻操作（getOrCreateFor 等）には一切触らない
-// （レコードは給与の出勤日数カウントに使うため）。
+// 勤務中カウント・名前カード・未出勤一覧）から外す。打刻レコード自体は
+// 変更しない（給与の出勤日数カウントに使うため）。加えて kioskAct /
+// adminBoardAct の冒頭でも同じ条件でガードし、この時間帯は新規の
+// 打刻を作らない（表示が消えているのに打刻だけ作れる状態を防ぐ）。
 // 判定は端末のローカル時刻（日本時間前提、bizDay と同じ流儀）。
 function checkInOnlyCutoffActive(now = new Date()) {
 const h = now.getHours();
 return h >= 22 || h < 5;
 }
 const hideCheckInOnly = (staffId) => checkInOnlyCutoffActive() && isCheckInOnly(staffId);
+// 打刻ボード（キオスク）・管理者ホームを開いたまま 22:00 / 5:00 を跨いでも
+// カットオフ表示が自動で切り替わるよう、30秒ごとに再描画するタイマー。
+// 発火条件は tickBoardRefresh 側で判定する：ログイン済みで、キオスク端末
+// または管理者、かつ「打刻」ビュー（view-clock）が表示中のときだけ。
+// それ以外の画面・通常スタッフでは何もしない（無駄な再取得を避ける）。
+let boardRefreshTimer = null;
+let boardRefreshBusy = false; // 再描画の多重実行防止
+async function tickBoardRefresh() {
+if (boardRefreshBusy) return; // 前回分がまだ終わっていなければスキップ
+if (!ME || !(IS_KIOSK() || IS_ADMIN())) return;
+const v = $("view-clock");
+if (!v || !v.classList.contains("active")) return;
+boardRefreshBusy = true;
+try { await renderClock(); } finally { boardRefreshBusy = false; }
+}
+function ensureBoardRefreshTimer() {
+if (!boardRefreshTimer) boardRefreshTimer = setInterval(tickBoardRefresh, 30000);
+}
 let staleOpenIds = new Set(); // 前日以前の未退勤レコードの id（日付ラベル表示用）
 const staleLabel = (r) => staleOpenIds.has(r.id)? `（${r.date.slice(5).replace("-", "/")}〜）`: "";
 async function renderClock() {
+ensureBoardRefreshTimer(); // 22:00/5:00 跨ぎの自動再描画タイマー（冪等）
 const today = bizDate();
 const records = await DB.todayAttendance(today);
 // 前日以前の退勤押し忘れ（未退勤レコード）も、出勤中として
@@ -1071,6 +1091,13 @@ async function kioskAct(kind) {
 if (clockActBusy) return; // 処理中の連打は無視する
 if (!kioskTargetId) { toast("まず名前を選んでね"); return;}
 const name = staffName(kioskTargetId);
+// 22:00〜翌5:00は出勤タップのみ社員は表示対象外。選択状態が残っていた等の
+// 経路でここに来ても、打刻を作らずに知らせて中断する（表示との統一）。
+if (hideCheckInOnly(kioskTargetId)) {
+toast(`${name}さんは、22時を過ぎたため表示対象外です`);
+renderClock();
+return;
+}
 if (kind === "out" &&!confirm(`${name}さん、退勤しますか？`)) return;
 clockActBusy = true;
 try {
@@ -1180,6 +1207,7 @@ byStaff.get(s.staff_id).push(s);
 });
 const notYet = [];
 byStaff.forEach((list, sid) => {
+if (hideCheckInOnly(sid)) return; // 22:00〜翌5:00は出勤タップのみ社員を未出勤一覧からも外す（表示統一）
 const rec = recByStaff.get(sid);
 if (rec && rec.clock_in) return; // 出勤済み（勤務中・休憩中・退勤ずみ）
 const earliest = list.map((s) => s.start_time || BAND[s.band].start)
@@ -1240,6 +1268,13 @@ async function adminBoardAct(kind) {
 if (clockActBusy) return; // 処理中の連打は無視する
 if (!adminTargetId) { toast("まず名前を選んでね"); return;}
 const name = staffName(adminTargetId);
+// 22:00〜翌5:00は出勤タップのみ社員は表示対象外。選択状態が残っていた等の
+// 経路でここに来ても、打刻を作らずに知らせて中断する（表示との統一）。
+if (hideCheckInOnly(adminTargetId)) {
+toast(`${name}さんは、22時を過ぎたため表示対象外です`);
+renderClock();
+return;
+}
 if (kind === "out" &&!confirm(`${name}さん、退勤しますか？`)) return;
 clockActBusy = true;
 try {
