@@ -72,12 +72,41 @@ jobs:
             });
           }
 
-          /** Webhook 呼び出しの検証。直接 invoke（ブラウザ）の場合は JWT が付くため任意。 */
-          export function isAuthorized(req: Request): boolean {
+          /** 呼び出し元の検証。
+           *  許可するのは次の2経路だけ：
+           *   (a) x-webhook-secret が環境変数 WEBHOOK_SECRET と一致する
+           *       （pg_cron / pg_net トリガーからの呼び出し）
+           *   (b) Authorization: Bearer <ユーザーのアクセストークン> で、
+           *       Supabase Auth（/auth/v1/user）で正規ユーザーと確認できる
+           *       （アプリからの sb.functions.invoke。supabase-js はログイン中の
+           *        ユーザーのアクセストークンを Authorization に付ける）
+           *  anon キーだけの呼び出しは、正規の JWT ではあるが「誰でも知っている
+           *  公開キー」なので拒否する。呼び出し側は await が必要。 */
+          export async function isAuthorized(req: Request): Promise<boolean> {
             const secret = Deno.env.get("WEBHOOK_SECRET");
             if (secret && req.headers.get("x-webhook-secret") === secret) return true;
-            // Supabase 経由の呼び出し（Authorization: Bearer ...）は許可する
-            return !!req.headers.get("authorization");
+            const auth = req.headers.get("authorization");
+            if (!auth) return false;
+            const token = auth.replace(/^Bearer\s+/i, "").trim();
+            if (!token) return false;
+            const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+            if (anonKey && token === anonKey) return false; // anon キー単体は拒否
+            const url = Deno.env.get("SUPABASE_URL");
+            if (!url) return false;
+            try {
+              const res = await fetch(`${url}/auth/v1/user`, {
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  ...(anonKey ? { apikey: anonKey } : {}),
+                },
+              });
+              if (!res.ok) return false;
+              const user = await res.json().catch(() => null);
+              return !!(user && user.id);
+            } catch (e) {
+              console.error("isAuthorized: auth check failed:", e);
+              return false;
+            }
           }
 
           // ---------- Web Push ----------
@@ -186,11 +215,14 @@ jobs:
             return true;
           }
 
-          /** 管理者（admin）と副管理者（subadmin）全員へ */
+          /** 管理者（admin）と副管理者（subadmin）全員へ。
+           *  戻り値：全員分の通知履歴を登録できたら true（1件でも失敗したら false）。
+           *  呼び出し側で「通知できた前提」のフラグを立てている場合は、
+           *  false のときにフラグを戻して再試行可能にすること。 */
           export async function notifyAdmins(
             sb: SupabaseClient,
             input: NotifyInput,
-          ): Promise<void> {
+          ): Promise<boolean> {
             const { data: admins, error } = await sb
               .from("staff")
               .select("id")
@@ -198,11 +230,13 @@ jobs:
               .eq("active", true);
             if (error) {
               console.error("notifyAdmins: staff fetch failed:", error);
-              return;
+              return false;
             }
+            let ok = true;
             for (const a of admins ?? []) {
-              await notifyStaff(sb, a.id, input);
+              if (!(await notifyStaff(sb, a.id, input))) ok = false;
             }
+            return ok;
           }
 
           /** '2026-12-05' -> '12月5日（金）' （実行環境のタイムゾーンに依存しないよう文字列から直接組み立てる） */
@@ -237,7 +271,7 @@ jobs:
 
           Deno.serve(async (req) => {
             if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+            if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized" }, 401);
 
             const body = await req.json().catch(() => ({}));
             const sb = adminClient();
@@ -295,7 +329,7 @@ jobs:
 
           Deno.serve(async (req) => {
             if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+            if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized" }, 401);
 
             const body = await req.json().catch(() => ({}));
             const sb = adminClient();
@@ -386,7 +420,7 @@ jobs:
 
           Deno.serve(async (req) => {
             if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+            if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized" }, 401);
 
             const body = await req.json().catch(() => ({}));
             const sb = adminClient();
@@ -447,7 +481,7 @@ jobs:
 
           Deno.serve(async (req) => {
             if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+            if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized" }, 401);
 
             const body = await req.json().catch(() => ({}));
             const sb = adminClient();
@@ -478,7 +512,7 @@ jobs:
               .from("staff").select("name").eq("id", cr.staff_id).single();
             const name = staff?.name ?? "スタッフ";
 
-            await notifyAdmins(sb, {
+            const notified = await notifyAdmins(sb, {
               type: "correction_request",
               title: "打刻の訂正依頼が届いています",
               body:
@@ -487,6 +521,12 @@ jobs:
                 (cr.reason ? `\n理由：「${cr.reason}」` : "") +
                 `\nアプリの「お知らせ」で承認・却下できます。`,
             });
+            if (!notified) {
+              // 通知できなかったら claim を戻し、再実行で通知し直せるようにする
+              await sb.from("correction_requests")
+                .update({ created_notified_at: null }).eq("id", cr.id);
+              return jsonResponse({ error: "notify failed" }, 500);
+            }
 
             return jsonResponse({ ok: true });
           });
@@ -500,6 +540,11 @@ jobs:
           // processed_at を先に立てる原子的な claim で多重処理を防止する。
           // 打刻への反映に失敗した場合は claim を戻してエラーを返し、
           // 「訂正しました」と誤って通知しない（2026-12-03 修正）。
+          // 2026-12-03 第2弾:
+          //   - attendance.date は営業日（JST 5時前は前日）で決める
+          //   - attendance_id が null（押し忘れ）でも find-or-create で反映する
+          //   - 時刻の前後関係が壊れる訂正は書き込まず、失敗通知を送って 200
+          //   - 対象レコードの所有者（staff_id）チェックを追加
           // ============================================================
           import {
             adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders, fmtDateTimeJP,
@@ -510,15 +555,27 @@ jobs:
             break_start: "休憩開始", break_end: "休憩終了",
           };
 
-          /** timestamptz を Asia/Tokyo の 'YYYY-MM-DD' にする */
-          function dateInJST(iso: string): string {
-            return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" })
-              .format(new Date(iso));
+          /** ISO日時を Asia/Tokyo の営業日 'YYYY-MM-DD' にする（5時前は前日）。
+           *  Edge Functions は UTC で動くため、+9時間してから UTC ゲッターで読む。 */
+          function bizDateJST(iso: string): string {
+            const jst = new Date(new Date(iso).getTime() + 9 * 60 * 60 * 1000);
+            if (jst.getUTCHours() < 5) jst.setUTCDate(jst.getUTCDate() - 1);
+            return jst.toISOString().slice(0, 10);
+          }
+
+          interface BreakEntry { start?: string | null; end?: string | null }
+          interface AttendanceRow {
+            id: string;
+            staff_id: string;
+            date: string;
+            clock_in: string | null;
+            clock_out: string | null;
+            breaks: BreakEntry[] | null;
           }
 
           Deno.serve(async (req) => {
             if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+            if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized" }, 401);
 
             const body = await req.json().catch(() => ({}));
             const sb = adminClient();
@@ -554,51 +611,141 @@ jobs:
             const label = FIELD_LABEL[cr.field] ?? cr.field;
             const whenText = fmtDateTimeJP(cr.requested_at);
 
+            // 反映できない訂正（時刻の前後関係が壊れる等）の通知。
+            // この経路では processed_at は立てたままにし、200 を返す。
+            const notifyFailure = async () => {
+              const ok = await notifyStaff(sb, cr.staff_id, {
+                type: "info",
+                title: "打刻の訂正を反映できませんでした",
+                body: `${label}（${whenText} への訂正）は、時刻の前後関係が合わないため反映できませんでした。管理者にご確認ください。`,
+              });
+              if (!ok) console.error("notifyStaff failed (failure notice):", cr.id);
+            };
+
             if (cr.status === "approved") {
-              // ---- 打刻へ反映 ----
+              // ---- 対象レコードの特定 ----
+              let att: AttendanceRow | null = null;
               if (cr.attendance_id) {
-                const { data: att, error: attErr } = await sb
+                const { data: found, error: attErr } = await sb
                   .from("attendance").select("*").eq("id", cr.attendance_id).single();
-                if (attErr || !att) {
+                if (attErr || !found) {
                   await unclaim();
                   return jsonResponse({ error: "attendance not found" }, 500);
                 }
-                const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-                if (cr.field === "clock_in") {
-                  patch.clock_in = cr.requested_at;
-                  patch.date = dateInJST(cr.requested_at); // 日をまたぐ訂正にも対応
-                } else if (cr.field === "clock_out") {
-                  patch.clock_out = cr.requested_at;
-                } else {
-                  const breaks = Array.isArray(att.breaks) ? [...att.breaks] : [];
-                  const idx = cr.break_index ?? 0;
-                  if (!breaks[idx]) {
-                    await unclaim();
-                    return jsonResponse({ error: "break entry not found" }, 500);
-                  }
-                  breaks[idx] = {
-                    ...breaks[idx],
-                    [cr.field === "break_start" ? "start" : "end"]: cr.requested_at,
-                  };
-                  patch.breaks = breaks;
+                // 所有者チェック：他人の打刻を書き換えない
+                if (found.staff_id !== cr.staff_id) {
+                  return jsonResponse({ error: "attendance owner mismatch" }, 400);
                 }
-                const { error: updErr } = await sb.from("attendance").update(patch).eq("id", att.id);
-                if (updErr) {
-                  await unclaim();
-                  return jsonResponse({ error: "attendance update failed" }, 500);
+                att = found as AttendanceRow;
+              } else {
+                // 押し忘れ（記録なし）の依頼：その営業日のレコードを探し、
+                // 無ければ作ってから適用する（break_end は対象が無いと作れない）。
+                const bdate = bizDateJST(cr.requested_at);
+                const { data: existing } = await sb
+                  .from("attendance").select("*")
+                  .eq("staff_id", cr.staff_id).eq("date", bdate)
+                  .maybeSingle();
+                if (existing) {
+                  att = existing as AttendanceRow;
+                } else if (cr.field === "break_end") {
+                  await notifyFailure();
+                  return jsonResponse({ ok: true, skipped: "no break to close" });
+                } else {
+                  const { data: created, error: cErr } = await sb
+                    .from("attendance")
+                    .insert({
+                      staff_id: cr.staff_id, date: bdate,
+                      clock_in: null, clock_out: null, breaks: [],
+                    })
+                    .select("*")
+                    .single();
+                  if (cErr || !created) {
+                    await unclaim();
+                    return jsonResponse({ error: "attendance create failed" }, 500);
+                  }
+                  att = created as AttendanceRow;
                 }
               }
-              await notifyStaff(sb, cr.staff_id, {
+
+              // ---- 適用後の状態を組み立てて検証する ----
+              const breaks: BreakEntry[] = Array.isArray(att.breaks)
+                ? att.breaks.map((b) => ({ ...b }))
+                : [];
+              const merged: AttendanceRow = { ...att, breaks };
+              const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+
+              if (cr.field === "clock_in") {
+                merged.clock_in = cr.requested_at;
+                merged.date = bizDateJST(cr.requested_at); // 営業日で付け替える
+                patch.clock_in = cr.requested_at;
+                patch.date = merged.date;
+              } else if (cr.field === "clock_out") {
+                merged.clock_out = cr.requested_at;
+                patch.clock_out = cr.requested_at;
+              } else if (cr.field === "break_start") {
+                const idx = cr.break_index;
+                if (idx != null && breaks[idx]) {
+                  breaks[idx] = { ...breaks[idx], start: cr.requested_at };
+                } else if (idx == null) {
+                  breaks.push({ start: cr.requested_at, end: null });
+                } else {
+                  await unclaim();
+                  return jsonResponse({ error: "break entry not found" }, 500);
+                }
+                patch.breaks = breaks;
+              } else { // break_end
+                const idx = cr.break_index;
+                if (idx != null && breaks[idx]) {
+                  breaks[idx] = { ...breaks[idx], end: cr.requested_at };
+                } else {
+                  const open = breaks.find((b) => b.start && !b.end);
+                  if (!open) {
+                    await notifyFailure();
+                    return jsonResponse({ ok: true, skipped: "no open break" });
+                  }
+                  open.end = cr.requested_at;
+                }
+                patch.breaks = breaks;
+              }
+
+              // 前後関係の検証：壊れる訂正は書き込まない
+              const t = (v: string | null) => (v ? new Date(v).getTime() : null);
+              const ci = t(merged.clock_in), co = t(merged.clock_out);
+              let valid = true;
+              if (ci != null && co != null && !(ci < co)) valid = false;
+              for (const b of merged.breaks ?? []) {
+                const bs = t(b.start ?? null), be = t(b.end ?? null);
+                if (bs != null && be != null && !(bs < be)) valid = false;
+              }
+              if (!valid) {
+                await notifyFailure();
+                return jsonResponse({ ok: true, skipped: "invalid time order" });
+              }
+
+              const { error: updErr } = await sb.from("attendance").update(patch).eq("id", att.id);
+              if (updErr) {
+                // 日付の付け替えで unique(staff_id, date) に衝突した場合は失敗通知の経路へ
+                if ((updErr as { code?: string }).code === "23505") {
+                  await notifyFailure();
+                  return jsonResponse({ ok: true, skipped: "date conflict" });
+                }
+                await unclaim();
+                return jsonResponse({ error: "attendance update failed" }, 500);
+              }
+
+              const okApproved = await notifyStaff(sb, cr.staff_id, {
                 type: "correction_approved",
                 title: "打刻の訂正が承認されました",
                 body: `${label} を ${whenText} に訂正しました。確認ありがとうございます。`,
               });
+              if (!okApproved) console.error("notifyStaff failed (approved notice):", cr.id);
             } else {
-              await notifyStaff(sb, cr.staff_id, {
+              const okRejected = await notifyStaff(sb, cr.staff_id, {
                 type: "correction_rejected",
                 title: "打刻の訂正依頼が却下されました",
                 body: `${label}（${whenText} への訂正）は却下されました。心当たりがあれば神坂さんか柳村さんに直接聞いてね。`,
               });
+              if (!okRejected) console.error("notifyStaff failed (rejected notice):", cr.id);
             }
 
             return jsonResponse({ ok: true });
@@ -612,7 +759,7 @@ jobs:
           //   net.http_post で直接 invoke する。
           //   body = { staff_ids: string[], day: number }
           //   （day は Asia/Tokyo の日。15〜23日の期間だけ SQL 側が呼び出す）
-          // 認証: isAuthorized で検証（x-webhook-secret 一致、または Authorization ヘッダーあり）。
+          // 認証: isAuthorized で検証（x-webhook-secret 一致、または正規ユーザーのアクセストークン）。
           // ============================================================
           import {
             adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders,
@@ -620,7 +767,7 @@ jobs:
 
           Deno.serve(async (req) => {
             if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-            if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized" }, 401);
+            if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized" }, 401);
 
             const body = await req.json().catch(() => ({}));
             const staffIds: string[] = Array.isArray(body.staff_ids) ? body.staff_ids : [];
@@ -659,7 +806,7 @@ jobs:
           // 生年月日が未登録、または取得に失敗した場合は占いを付けない。
           // テスト用: body に test_staff_id を付けると、そのスタッフにだけ
           // タイトルへを付けて送る。
-          // 認証: isAuthorized で検証（x-webhook-secret 一致、または Authorization ヘッダーあり）。
+          // 認証: isAuthorized で検証（x-webhook-secret 一致、または正規ユーザーのアクセストークン）。
           // ============================================================
           import {
           adminClient, notifyStaff, isAuthorized, jsonResponse, corsHeaders, fmtDateJP,
@@ -761,7 +908,7 @@ jobs:
 
           Deno.serve(async (req) => {
           if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders});
-          if (!isAuthorized(req)) return jsonResponse({ error: "unauthorized"}, 401);
+          if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized"}, 401);
 
           const body = await req.json().catch(() => ({}));
           const mode = body.mode === "morning"? "morning": body.mode === "eve"? "eve": null;
