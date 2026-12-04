@@ -86,8 +86,9 @@ jobs:
           ■ doc_type が "purchase" の場合
           - date: 伝票の日付（納品日・発行日・領収日）。YYYY-MM-DD 形式。西暦で書かれていればそのまま、和暦なら西暦に変換する。
           - supplier: 発行元の会社名・店名（仕入先）。「株式会社」「有限会社」などの法人格も含めて、印字されている通りに書く。
-          - total_amount: 合計金額（円・数値のみ）。税込合計があればそれを優先する。税込が無ければ税抜合計＋消費税の合計を使う。
-          - items: 明細行の一覧。各行について name（品名・印字通り）、qty（数量・数値）、unit_price（単価・円）、amount（その行の金額・円）。
+          - total_amount: 合計金額（円・数値のみ）。税込で返すこと。税込合計が印字されていればそれを使う。消費税が別表記（外税）で税込合計が無ければ、明細合計に消費税を加えた額を total_amount とする。
+          - items: 明細行の一覧。各行について name（品名・印字通り）、qty（数量・数値）、unit（単位。「本」「ケース」「kg」「個」など。伝票に単位の記載があれば印字通り返し、無ければ null）、unit_price（単価・円）、amount（その行の金額・円）。
+            - 明細の単価・金額は、伝票に印字された金額をそのまま返すこと。数量×単価などで自分で計算し直さない。
             - 値引き・値増し行、送料、消費税だけの行、小計・合計の行は items に入れない。
             - 明細が読み取れない場合は items を空配列にする。
 
@@ -123,6 +124,7 @@ jobs:
                   properties: {
                     name: { type: "STRING" },
                     qty: { type: "NUMBER", nullable: true },
+                    unit: { type: "STRING", nullable: true },
                     unit_price: { type: "INTEGER", nullable: true },
                     amount: { type: "INTEGER", nullable: true },
                     old_unit_price: { type: "INTEGER", nullable: true },
@@ -239,9 +241,10 @@ jobs:
                 await new Promise((r) => setTimeout(r, 3000));
               }
               if (!res || !res.ok) {
-                const detail = res ? await res.text() : "no response";
+                // Gemini の生レスポンスはエラー応答に含めない（状態コードのみ返す）
+                if (res) await res.text().catch(() => "");
                 return jsonResponse(
-                  { error: `Gemini API error (${res?.status ?? 0}): ${detail.slice(0, 500)}` },
+                  { error: `Gemini API error (${res?.status ?? 0})` },
                   500,
                 );
               }
@@ -250,13 +253,13 @@ jobs:
                 ?.map((p: { text?: string }) => p.text ?? "")
                 .join("");
               if (!text) {
-                return jsonResponse({ error: "Gemini returned no text", raw: gemini }, 500);
+                return jsonResponse({ error: "Gemini returned no text" }, 500);
               }
               let parsed: unknown;
               try {
                 parsed = JSON.parse(text);
               } catch {
-                return jsonResponse({ error: "Gemini response was not valid JSON", raw: text }, 500);
+                return jsonResponse({ error: "Gemini response was not valid JSON" }, 500);
               }
               return jsonResponse(normalize(parsed));
             } catch (e) {
