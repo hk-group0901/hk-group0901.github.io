@@ -175,6 +175,48 @@ async function loadTodayOrderIds() {
   todayOrderItemIds = new Set((data || []).map((r) => r.item_id));
 }
 
+// 仕入れ明細とリスト行の照合（純粋関数）
+// rows: リスト行 [{id, item_id, name, done}], lines: 仕入れ明細 [{item_id, name}]
+// - 明細に item_id があれば item_id 一致でのみ照合する
+// - item_id が無い明細は、品目名の完全一致（検索と同じ正規化）で照合する
+// - 完了済み（done）の行は対象外。同じ行が複数明細に当たっても1回だけ返す
+function matchListRows(rows, lines) {
+  const matched = [];
+  const seen = new Set();
+  for (const l of lines) {
+    for (const r of rows) {
+      if (r.done || seen.has(r.id)) continue;
+      const hit = (l.item_id !== null && l.item_id !== undefined)
+        ? r.item_id === l.item_id
+        : normSearch(r.name) === normSearch(l.name);
+      if (hit) { seen.add(r.id); matched.push(r); }
+    }
+  }
+  return matched;
+}
+
+// 仕入れ登録後の連動：仕入れ日付のリストの未完了行を自動で完了にする。
+// 付随処理なので失敗しても例外は投げず、仕入れ登録自体は成功のままにする。
+// 戻り値：完了にした行の品名（重複なし）の配列
+async function completeLinkedListItems(date, lines) {
+  try {
+    if (!date || !lines || !lines.length) return [];
+    const { data, error } = await sb.from("order_list_items")
+      .select("*").eq("list_date", date).eq("done", false);
+    if (error) { console.error("リスト連動の取得に失敗:", error); return []; }
+    const matched = matchListRows(data || [], lines);
+    if (!matched.length) return [];
+    const { error: uErr } = await sb.from("order_list_items")
+      .update({ done: true, done_at: new Date().toISOString() })
+      .in("id", matched.map((r) => r.id));
+    if (uErr) { console.error("リスト連動の更新に失敗:", uErr); return []; }
+    return [...new Set(matched.map((r) => r.name))];
+  } catch (e) {
+    console.error("リスト連動に失敗:", e);
+    return [];
+  }
+}
+
 // 履歴の「もっと見る」：取得件数を増やして再取得する
 async function loadMoreHistory(btn) {
   if (!guardStart("history-more", btn)) return;
@@ -1120,7 +1162,17 @@ async function submitPurchaseInner() {
       }
     }
   }
+  // リスト連動：この仕入れで入った品目を、仕入れ日付の発注・買い出しリストで完了にする
+  // （失敗しても登録は成功扱い。状態の再取得と再描画は末尾の loadAll に乗る）
+  const linkedNames = await completeLinkedListItems(date, lines);
   toast(addedCount ? `仕入れを登録しました（${addedCount}件を在庫に加算しました）` : "仕入れを登録しました");
+  if (linkedNames.length) {
+    const label = linkedNames.length <= 3
+      ? linkedNames.map((n) => `「${n}」`).join("、")
+      : `「${linkedNames[0]}」など ${linkedNames.length} 件`;
+    // 登録トーストが消えた後に続けて出す
+    setTimeout(() => toast(`リストの${label}を完了にしました`), 2750);
+  }
   purPhotoPath = null; // 登録済みの写真は closePurchase の掃除対象にしない
   closePurchase();
   purMonth = date.slice(0, 7);
