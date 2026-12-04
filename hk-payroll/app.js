@@ -35,6 +35,16 @@ late: { label: "深夜", time: "22:00–27:00", start: "22:00", end: "27:00"}
 const forceDemo = localStorage.getItem("hk_payroll_force_demo") === "1";
 const hasSupabase =!!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
 const DEMO = forceDemo ||!hasSupabase;
+// supabase-js（CDN）の読み込みに失敗すると window.supabase が無く、
+// createClient で落ちて真っ白な画面になるだけなので、config.js 失敗時と
+// 同様に理由が分かるエラー文を表示して止める。
+if (!DEMO && (!window.supabase || typeof window.supabase.createClient!== "function")) {
+document.body.innerHTML = `<div style="max-width:560px;margin:60px auto;padding:24px;font-family:sans-serif;line-height:1.8">
+<h1 style="font-size:1.2rem">通信用ライブラリを読み込めませんでした</h1>
+<p>アプリの通信用ライブラリ（supabase-js）の読み込みに失敗しました。通信状態を確認して、ページを再読み込みしてください。再読み込みしても直らない場合は、アプリの再インストールが必要です。</p>
+</div>`;
+throw new Error("supabase-js (window.supabase) が読み込めませんでした");
+}
 // supabase-js の標準ストレージキーを使うため、createClient に
 // 独自の storageKey は指定しない。これによりスタッフ用アプリと
 // 同じドメインではログインセッションがそのまま引き継がれる。
@@ -375,6 +385,9 @@ return m === 11? [y + 1, 0]: [y, m + 1];
 //   支給2025年12月まで（令和7年分）：給与所得控除 最低550,000円／基礎控除 480,000円
 //   支給2026年1月〜12月（令和8年分）：給与所得控除 最低650,000円／基礎控除 580,000円
 //   支給2027年1月以降（令和9年分）：給与所得控除 最低690,000円／基礎控除 620,000円
+//     ※令和9年分の第1帯（最低控除が適用される年額）の上限は 2,033,333円。
+//       第2帯の式（A×0.3＋80,000）が 690,000円と一致する点がこの金額で、
+//       1,900,000円のままでは年額が増えた瞬間に控除額が減る不連続が生じる。
 function estimateIncomeTax(gross, socialAndEmp, dependents, payYear, payMonth) {
 const S = Math.max(0, gross - socialAndEmp);
 const A = S * 12;
@@ -382,8 +395,8 @@ const A = S * 12;
 const payKey = payYear == null? 0: payYear * 100 + (payMonth + 1);
 let C, basicDeduction;
 if (payKey >= 202701) {
-// 令和9年分（支給2027年1月以降）
-if (A <= 1900000) C = 690000;
+// 令和9年分（支給2027年1月以降）。第1帯の上限は 2,033,333円（上記コメント参照）
+if (A <= 2033333) C = 690000;
 else if (A <= 3600000) C = A * 0.3 + 80000;
 else if (A <= 6600000) C = A * 0.2 + 440000;
 else if (A <= 8500000) C = A * 0.1 + 1100000;
@@ -892,6 +905,10 @@ $("quota-body").innerHTML = achieved
 
 // ---------- 給与一覧 ----------
 async function renderPayrolls() {
+// 計算には人数分の非同期処理が要るため、処理中は「読み込み中…」を出し、
+// 前の月の表示が固まったまま残って見えないようにする。
+$("pay-list").innerHTML = `<p class="hint" style="padding:14px 4px">読み込み中…</p>`;
+$("pay-totals").innerHTML = "";
 payrolls = [];
 for (const s of STAFF) {
 const p = await computePayroll(s, view.y, view.m);
@@ -914,21 +931,28 @@ return `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
 }).join("");
 $("pay-list").querySelectorAll("[data-pay-idx]").forEach((b) =>
 b.addEventListener("click", () => renderDetail(Number(b.dataset.payIdx))));
-const tGross = payrolls.reduce((a, x) => a + x.p.gross, 0);
-const tDed = payrolls.reduce((a, x) => a + x.p.dedTotal, 0);
-const tNet = payrolls.reduce((a, x) => a + x.p.net, 0);
-const tKara = payrolls.filter((x) => shopGroup(x.staff.shop_name || x.staff.shop) === "kara").reduce((a, x) => a + x.p.gross, 0);
-const tBar = payrolls.filter((x) => shopGroup(x.staff.shop_name || x.staff.shop) === "bar").reduce((a, x) => a + x.p.gross, 0);
+// 合計は「打刻実績のある行」だけで集計する。概算行は行表示では概算の数字が
+// 出るため、実績の p（手当だけの金額など）を混ぜると表示行の合計と一致せず
+// 誤解を招く。概算分は下の別枠（参考）で支給・控除・差引を分けて出す。
+const actualRows = payrolls.filter((x) =>!x.est);
+const tGross = actualRows.reduce((a, x) => a + x.p.gross, 0);
+const tDed = actualRows.reduce((a, x) => a + x.p.dedTotal, 0);
+const tNet = actualRows.reduce((a, x) => a + x.p.net, 0);
+const tKara = actualRows.filter((x) => shopGroup(x.staff.shop_name || x.staff.shop) === "kara").reduce((a, x) => a + x.p.gross, 0);
+const tBar = actualRows.filter((x) => shopGroup(x.staff.shop_name || x.staff.shop) === "bar").reduce((a, x) => a + x.p.gross, 0);
 const estList = payrolls.filter((x) => x.est);
+const scope = estList.length? "（実績分）": "（全員）";
 const estRow = estList.length?
-`<div class="t-row"><span>概算の支給合計（未確定・${estList.length}名分／上の合計に含みません）</span><span>${fmtYen(estList.reduce((a, x) => a + x.est.gross, 0))}</span></div>`: "";
+`<div class="t-row"><span>概算・支給合計（参考／未確定・${estList.length}名分）</span><span>${fmtYen(estList.reduce((a, x) => a + x.est.gross, 0))}</span></div>` +
+`<div class="t-row"><span>概算・控除合計（参考）</span><span>${fmtYen(estList.reduce((a, x) => a + x.est.dedTotal, 0))}</span></div>` +
+`<div class="t-row"><span>概算・差引支給額（参考）</span><span>${fmtYen(estList.reduce((a, x) => a + x.est.net, 0))}</span></div>`: "";
 $("pay-totals").innerHTML =
-`<div class="t-row"><span>支給（辛麺屋 物語）</span><span>${fmtYen(tKara)}</span></div>` +
-`<div class="t-row"><span>支給（BAR OK ROCK）</span><span>${fmtYen(tBar)}</span></div>` +
-`<div class="t-row"><span>支給合計（全員）</span><span>${fmtYen(tGross)}</span></div>` +
-`<div class="t-row"><span>控除合計（全員）</span><span>${fmtYen(tDed)}</span></div>` +
+`<div class="t-row"><span>支給（辛麺屋 物語）${estList.length? "（実績分）": ""}</span><span>${fmtYen(tKara)}</span></div>` +
+`<div class="t-row"><span>支給（BAR OK ROCK）${estList.length? "（実績分）": ""}</span><span>${fmtYen(tBar)}</span></div>` +
+`<div class="t-row"><span>支給合計${scope}</span><span>${fmtYen(tGross)}</span></div>` +
+`<div class="t-row"><span>控除合計${scope}</span><span>${fmtYen(tDed)}</span></div>` +
 estRow +
-`<div class="t-row t-net"><span>差引支給額（全員）</span><span>${fmtYen(tNet)}</span></div>`;
+`<div class="t-row t-net"><span>差引支給額${scope}</span><span>${fmtYen(tNet)}</span></div>`;
 if (detailId) {
 const idx = payrolls.findIndex((x) => x.staff.id === detailId);
 if (idx >= 0) renderDetail(idx);
@@ -979,7 +1003,7 @@ $("pay-detail").innerHTML = `
 <div class="pay-hero">
 <div class="label">差引支給額（お給料）${est? "・概算": ""}</div>
 <div class="amount">${fmtYen(p.net)}</div>
-<div class="hint">支払予定日：${view.m + 2 > 12? 1: view.m + 2}月${PR.payDay}日</div>
+<div class="hint">支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
 </div>
 <div class="card"><h2>勤怠</h2><table class="pay-table">
 ${row("労働期間", p.period) + row("労働日数", `${p.days}日`) + row("労働時間", fmtHM(p.workMin)) + row("所定時間外労働", fmtHM(p.otMin + p.weekOtMin))}
@@ -1097,10 +1121,13 @@ L.push("");
 p.deductions.forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
 L.push(`控除合計：${fmtYen(p.dedTotal)}`);
 L.push(`差引支給額：${fmtYen(p.net)}`);
-L.push(`支払予定日：${view.m + 2 > 12? 1: view.m + 2}月${PR.payDay}日`);
+const [txtPayY, txtPayM] = payDateOf(view.y, view.m);
+L.push(`支払予定日：${txtPayY}年${txtPayM + 1}月${PR.payDay}日`);
 if (p.crossPay > 0) L.push(`辛麺屋出勤手当：${fmtYen(p.crossRate)} × ${p.crossDays}日（所定時間外賃金として支給）`);
 if (p.payType === "salary") L.push(`社員（月給制）のため、固定給で計算しています`);
-L.push(`備考：所属店舗 ${s.shop_name || "辛麺屋 物語 中町本店"}`);
+// 印刷版と揃えて、退勤なし・時刻異常の警告もコピー文面に含める
+const warn = warnTextFor(p);
+L.push(`備考：所属店舗 ${s.shop_name || "辛麺屋 物語 中町本店"}${warn? `／${warn}`: ""}`);
 L.push("株式会社H&Kグループ");
 return L.join("\n");
 }
@@ -1138,7 +1165,7 @@ h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8
 <h2>控除額</h2>
 <table>${trs(p.deductions, "控除合計", p.dedTotal)}</table>
 <div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
-<div>支払予定日：${view.m + 2 > 12? 1: view.m + 2}月${PR.payDay}日</div>
+<div>支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
 <div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
 <div class="foot">株式会社H&Kグループ</div>
 <script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
@@ -1755,7 +1782,7 @@ const slip = ({ staff: s, p }) => `<section>
 <h2>控除額</h2>
 <table>${trs(p.deductions, "控除合計", p.dedTotal)}</table>
 <div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
-<div>支払予定日：${view.m + 2 > 12? 1: view.m + 2}月${PR.payDay}日</div>
+<div>支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
 <div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
 <div class="foot">株式会社H&Kグループ</div>
 </section>`;
@@ -1995,6 +2022,13 @@ $("set-save").disabled = true;
 $("set-mynumber").addEventListener("focus", () => { myNumberTouched = true; });
 $("set-mynumber").addEventListener("input", () => { myNumberTouched = true; });
 $("set-save").addEventListener("click", async () => {
+// マイナンバー欄に入力がある場合は12桁の数字であることを検証する。
+// 違う場合は警告して、設定・マイナンバーのどちらも保存しない。
+// （読み取り失敗時は欄を触らない既存仕様のため検証対象外）
+if (!myNumberFailed && $("set-mynumber").value.trim()!== "" &&
+$("set-mynumber").value.replace(/[^0-9]/g, "").length!== 12) {
+toast("マイナンバーは12桁の数字で入れてね"); return;
+}
 const v = (id) => { const el = $(id); const n = Number(el.value); return el.value === "" ||!Number.isFinite(n)? null: Math.round(n); };
 const v0 = (id) => v(id) || 0;
 const othersArr = [];
@@ -2226,6 +2260,14 @@ const name = $("man-name").value.trim();
 const monthVal = $("man-month").value;
 if (!name) { toast("氏名を入れてね"); return; }
 if (!monthVal) { toast("対象月を選んでね"); return; }
+// 金額欄にマイナスが入っていたら保存しない（collect は負数をそのまま通すため、
+// 保存前に元の入力値をチェックする）
+const negAmount = [...$("manual-form").querySelectorAll(".man-amount")].some((el) => {
+if (el.value === "") return false;
+const n = Number(el.value);
+return Number.isFinite(n) && n < 0;
+});
+if (negAmount) { toast("金額にマイナスが入っています"); return; }
 const pay = collect("man-pay-rows"), ded = collect("man-ded-rows");
 const gross = Object.values(pay).reduce((a, b) => a + b, 0);
 const dedTotal = Object.values(ded).reduce((a, b) => a + b, 0);
