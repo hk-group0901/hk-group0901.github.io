@@ -8,9 +8,7 @@ jobs:
       - name: Write SQL file
         run: |
           cat > policy-check-query.sql <<'EOF_POLICY_SQL'
-          select policyname, cmd, roles from pg_policies where schemaname='public' and tablename='staff';
-          select string_agg(column_name, ',') as staff_columns from information_schema.columns where table_schema='public' and table_name='staff';
-          select count(*) as kamisaka_rows from public.staff where id='07441b8e-ac94-4b78-9361-b015399f458e';
+          select (select string_agg(policyname || ':' || cmd || ':' || array_to_string(roles, '+'), ' | ') from pg_policies where schemaname='public' and tablename='staff') as staff_policies, (select string_agg(column_name, ',') from information_schema.columns where table_schema='public' and table_name='staff') as staff_columns, (select count(*) from public.staff where id='07441b8e-ac94-4b78-9361-b015399f458e') as kamisaka_rows;
           EOF_POLICY_SQL
       - name: Run SQL via Management API
         env:
