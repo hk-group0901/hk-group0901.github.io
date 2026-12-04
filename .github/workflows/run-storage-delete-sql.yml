@@ -1,0 +1,42 @@
+name: Run storage-delete SQL (purchase-photos anon delete)
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write SQL file
+        run: |
+          cat > storage-delete-schema.sql <<'EOF_STORAGE_DEL_SQL'
+          -- purchase-photos バケットに anon の削除ポリシーを追加（冪等）
+          -- アプリ側の写真掃除（登録キャンセル時・仕入れ/価格変更の削除時）を実際に効かせるため。
+          drop policy if exists "purchase_photos_anon_delete" on storage.objects;
+          create policy "purchase_photos_anon_delete" on storage.objects
+            for delete to anon
+            using (bucket_id = 'purchase-photos');
+          EOF_STORAGE_DEL_SQL
+      - name: Run SQL via Management API
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+          sql = open("storage-delete-schema.sql", encoding="utf-8").read()
+          print("SQL result:", run_query(sql)[:500])
+          verify = run_query(
+              "select count(*) as pol_count from pg_policies "
+              "where schemaname='storage' and tablename='objects' "
+              "and policyname='purchase_photos_anon_delete';")
+          print("Verify:", verify)
+          print("STORAGE_DELETE_SQL_DONE")
+          PYEOF
