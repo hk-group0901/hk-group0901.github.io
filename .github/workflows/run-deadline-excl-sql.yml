@@ -1,0 +1,46 @@
+name: Run deadline-reminder exclusion SQL
+on:
+  workflow_dispatch:
+jobs:
+  run-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply exclusion to karamenya_run_deadline_reminders
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          EXCL = "d0ffcf5a-aab9-49bb-bfe4-d276d8b12185"
+
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return json.loads(r.read().decode())
+
+          rows = run_query(
+              "select pg_get_functiondef(p.oid) as def from pg_proc p "
+              "join pg_namespace n on n.oid = p.pronamespace "
+              "where n.nspname='public' and p.proname='karamenya_run_deadline_reminders';")
+          assert rows, "function not found"
+          definition = rows[0]["def"]
+          if EXCL in definition:
+              print("ALREADY_APPLIED")
+          else:
+              anchor = "pay_type <> 'salary'"
+              assert anchor in definition, "anchor not found"
+              new_def = definition.replace(anchor, anchor + f"\n    AND s.id <> '{EXCL}'", 1)
+              run_query(new_def)
+              rows2 = run_query(
+                  "select pg_get_functiondef(p.oid) as def from pg_proc p "
+                  "join pg_namespace n on n.oid = p.pronamespace "
+                  "where n.nspname='public' and p.proname='karamenya_run_deadline_reminders';")
+              assert EXCL in rows2[0]["def"], "verify failed"
+              print("DEADLINE_EXCL_DONE")
+          PYEOF
