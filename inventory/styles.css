@@ -327,6 +327,14 @@ main { padding: 16px 14px 118px; max-width: 640px; margin: 0 auto; }
   background: var(--bg); color: var(--ink);
   border: 2px solid var(--line); border-radius: 10px;
 }
+.pc-link-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.pc-link-row select {
+  flex: 1; min-width: 0; padding: 11px; font-size: 1rem;
+  background: var(--card2); color: var(--ink);
+  border: 2px solid var(--line); border-radius: 10px;
+}
+.pc-link-row select:focus { outline: none; border-color: var(--accent); }
+.pc-link-row .btn-small { white-space: nowrap; }
 .pc-date-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .pc-date-row label { font-size: .9rem; color: var(--ink-sub); white-space: nowrap; }
 .pc-date-row input {
