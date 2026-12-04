@@ -41,6 +41,30 @@ setTimeout(() => t.classList.remove("show"), 2600);
 }
 const uid = () => { if (crypto.randomUUID) return crypto.randomUUID(); const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80; const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join(""); return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20); };
 
+// ---------- 二重送信ガード ----------
+// 送信中はボタンを disabled にして連打・二重送信を防ぐ。
+// guardStart が false を返したら、すでに送信中なので処理を打ち切ること。
+const guardStart = (btn) => { if (!btn || btn.disabled) return false; btn.disabled = true; return true; };
+const guardEnd = (btn) => { if (btn) btn.disabled = false; };
+
+// ---------- 読み取りエラーの表面化 ----------
+// DB の主要な読み取りが Supabase エラーになった場合、DB 層が
+// DB.readErrSeq を進める。描画側は読み取り前に seq を控え、
+// loadErrorBanner(el, retryFn, seq0) で増えていたら「空データ」の
+// 描画に差し替えてエラー表示＋再試行ボタンを出す（¥0明細や
+// 「全員未出勤」のような誤表示を出さないため）。
+function loadErrorBanner(el, retryFn, seq0) {
+if (!el || DB.readErrSeq <= seq0) return false;
+el.innerHTML = `<div class="banner warn show">読み込めませんでした。通信を確認して、もう一度開いてください。` +
+(retryFn? `<br><button type="button" class="btn-ghost load-error-retry" style="margin-top:8px">再試行</button>`: "") + `</div>`;
+const b = el.querySelector(".load-error-retry");
+if (b && retryFn) b.addEventListener("click", () => retryFn());
+return true;
+}
+
+// デモモードの出力（明細テキスト・印刷・CSV・全員分コピー）に付ける注意書き
+const DEMO_NOTE = "※デモ用ダミーデータです。実際の金額ではありません。";
+
 // ============================================================
 // デモデータ
 // ============================================================
@@ -175,6 +199,10 @@ const saveDemo = () => { if (DEMO) localStorage.setItem("karamenya_demo_db", JSO
 // データ層（demo / supabase の2実装）
 // ============================================================
 const DB = {
+// 読み取りエラーの通し番号。主要な読み取りが Supabase エラーに
+// なったら _noteRead で進め、描画側が loadErrorBanner で検知する。
+readErrSeq: 0,
+_noteRead(error) { if (error) DB.readErrSeq++; },
 async listStaff() {
 if (DEMO) return demoDB.staff.filter((s) => s.active);
 const { data} = await sb.from("staff").select("*").eq("active", true).order("sort_order");
@@ -203,7 +231,8 @@ return data;
 },
 async todayAttendance(dateStr) {
 if (DEMO) return demoDB.attendance.filter((a) => a.date === dateStr);
-const { data} = await sb.from("attendance").select("*").eq("date", dateStr);
+const { data, error } = await sb.from("attendance").select("*").eq("date", dateStr);
+DB._noteRead(error);
 return data || [];
 },
 async openAttendance() {
@@ -214,13 +243,14 @@ const from = fmtDate(new Date(Date.now() - 31 * 86400000));
 if (DEMO) return demoDB.attendance.filter((a) => a.clock_in &&!a.clock_out && a.date >= from);
 const { data, error } = await sb.from("attendance").select("*")
 .gte("date", from).not("clock_in", "is", null).is("clock_out", null);
-if (error) return [];
+if (error) { DB._noteRead(error); return []; }
 return data || [];
 },
 async myAttendanceMonth(staffId, y, m) {
 const from = fmtDate(new Date(y, m, 1)), to = fmtDate(new Date(y, m + 1, 0));
 if (DEMO) return demoDB.attendance.filter((a) => a.staff_id === staffId && a.date >= from && a.date <= to);
-const { data} = await sb.from("attendance").select("*").eq("staff_id", staffId).gte("date", from).lte("date", to);
+const { data, error } = await sb.from("attendance").select("*").eq("staff_id", staffId).gte("date", from).lte("date", to);
+DB._noteRead(error);
 return data || [];
 },
 async getMonthlySales(y, m) {
@@ -230,7 +260,8 @@ if (DEMO) {
 const r = (demoDB.monthly_sales || []).find((x) => x.month === monthStr);
 return r? r.sales: null;
 }
-const { data} = await sb.from("monthly_sales").select("sales").eq("month", monthStr).maybeSingle();
+const { data, error } = await sb.from("monthly_sales").select("sales").eq("month", monthStr).maybeSingle();
+DB._noteRead(error);
 return data? data.sales: null;
 },
 async upsertAttendance(rec) {
@@ -245,13 +276,15 @@ return error;
 async listShifts(y, m) {
 const from = fmtDate(new Date(y, m, 1)), to = fmtDate(new Date(y, m + 1, 0));
 if (DEMO) return demoDB.shifts.filter((s) => s.date >= from && s.date <= to);
-const { data} = await sb.from("shifts").select("*").gte("date", from).lte("date", to);
+const { data, error } = await sb.from("shifts").select("*").gte("date", from).lte("date", to);
+DB._noteRead(error);
 return data || [];
 },
 async myRequests(staffId, y, m) {
 const from = fmtDate(new Date(y, m, 1)), to = fmtDate(new Date(y, m + 1, 0));
 if (DEMO) return demoDB.shift_requests.filter((r) => r.staff_id === staffId && r.date >= from && r.date <= to);
-const { data} = await sb.from("shift_requests").select("*").eq("staff_id", staffId).gte("date", from).lte("date", to);
+const { data, error } = await sb.from("shift_requests").select("*").eq("staff_id", staffId).gte("date", from).lte("date", to);
+DB._noteRead(error);
 return data || [];
 },
 async addRequests(rows) {
@@ -273,8 +306,9 @@ return error;
 async listNotifications(staffId) {
 if (DEMO) return demoDB.notifications.filter((n) => n.staff_id === staffId)
 .sort((a, b) => (a.created_at < b.created_at? 1: -1));
-const { data} = await sb.from("notifications").select("*").eq("staff_id", staffId)
+const { data, error } = await sb.from("notifications").select("*").eq("staff_id", staffId)
 .order("created_at", { ascending: false}).limit(50);
+DB._noteRead(error);
 return data || [];
 },
 async markNotificationRead(id) {
@@ -322,7 +356,8 @@ await sb.from("push_subscriptions").upsert(
 },
 async myAttendanceSince(staffId, fromDateStr) {
 if (DEMO) return demoDB.attendance.filter((a) => a.staff_id === staffId && a.date >= fromDateStr);
-const { data } = await sb.from("attendance").select("*").eq("staff_id", staffId).gte("date", fromDateStr).order("date");
+const { data, error } = await sb.from("attendance").select("*").eq("staff_id", staffId).gte("date", fromDateStr).order("date");
+DB._noteRead(error);
 return data || [];
 },
 async addCorrectionRequest(row) {
@@ -345,14 +380,16 @@ return null;
 async myCorrectionRequests(staffId) {
 if (DEMO) return (demoDB.correction_requests || []).filter((c) => c.staff_id === staffId)
 .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-const { data } = await sb.from("correction_requests").select("*").eq("staff_id", staffId)
+const { data, error } = await sb.from("correction_requests").select("*").eq("staff_id", staffId)
 .order("created_at", { ascending: false }).limit(30);
+DB._noteRead(error);
 return data || [];
 },
 async pendingCorrectionRequests() {
 if (DEMO) return (demoDB.correction_requests || []).filter((c) => c.status === "pending");
-const { data } = await sb.from("correction_requests").select("*").eq("status", "pending")
+const { data, error } = await sb.from("correction_requests").select("*").eq("status", "pending")
 .order("created_at", { ascending: true });
+DB._noteRead(error);
 return data || [];
 },
 async decideCorrectionRequest(id, decision) { // decision: 'approved' | 'rejected'
@@ -385,7 +422,8 @@ async listAllRequests(y, m) {
 // 全員分のシフト希望（管理者の提出状況・確定作業用）
 const from = fmtDate(new Date(y, m, 1)), to = fmtDate(new Date(y, m + 1, 0));
 if (DEMO) return demoDB.shift_requests.filter((r) => r.date >= from && r.date <= to);
-const { data } = await sb.from("shift_requests").select("*").gte("date", from).lte("date", to);
+const { data, error } = await sb.from("shift_requests").select("*").gte("date", from).lte("date", to);
+DB._noteRead(error);
 return data || [];
 },
 async saveShift(row) {
@@ -941,6 +979,7 @@ let staleOpenIds = new Set(); // 前日以前の未退勤レコードの id（�
 const staleLabel = (r) => staleOpenIds.has(r.id)? `（${r.date.slice(5).replace("-", "/")}〜）`: "";
 async function renderClock() {
 ensureBoardRefreshTimer(); // 22:00/5:00 跨ぎの自動再描画タイマー（冪等）
+const seq0 = DB.readErrSeq;
 const today = bizDate();
 const records = await DB.todayAttendance(today);
 // 前日以前の退勤押し忘れ（未退勤レコード）も、出勤中として
@@ -951,6 +990,29 @@ const records = await DB.todayAttendance(today);
 const stale = (await DB.openAttendance()).filter((a) => a.date < today &&!isCheckInOnly(a.staff_id));
 staleOpenIds = new Set(stale.map((a) => a.id));
 stale.forEach((s) => { if (!records.some((r) => r.id === s.id)) records.push(s); });
+// 打刻データの読み取りに失敗したら、空のボード（全員未出勤など）と
+// 誤認させないよう、エラー表示だけを出して終わる。
+if (DB.readErrSeq > seq0) {
+if (IS_ADMIN()) {
+document.body.classList.add("admin-dark");
+$("admin-home").style.display = "block";
+$("today-shift-card").style.display = "none";
+$("quota-card").style.display = "none";
+$("now-working-card").style.display = "none";
+$("clock-guide").style.display = "none";
+$("personal-clock-extra").style.display = "none";
+$("ah-working-empty").style.display = "none";
+loadErrorBanner($("ah-working"), () => renderClock(), seq0);
+} else if (IS_KIOSK()) {
+loadErrorBanner($("kiosk-grid"), () => renderClock(), seq0);
+} else {
+$("now-working-empty").style.display = "none";
+loadErrorBanner($("now-working"), () => renderClock(), seq0);
+renderTodayShift();
+renderQuotaCard();
+}
+return;
+}
 // 管理者（admin）は「打刻」タブが管理者ホームになる（通常スタッフ向けの
 // カード群は出さず、時計・出勤中パネル・打刻ボードを出す）。
 if (IS_ADMIN()) { await renderAdminHome(records); return;}
@@ -986,7 +1048,9 @@ const now = new Date();
 const bday = bizDay(now);
 const today = fmtDate(bday);
 try {
+const seq0 = DB.readErrSeq;
 const shifts = await DB.listShifts(bday.getFullYear(), bday.getMonth());
+if (loadErrorBanner(body, () => renderTodayShift(), seq0)) return;
 const mine = shifts
 .filter((s) => s.staff_id === ME.id && s.date === today)
 .sort((a, b) => ((a.start_time || BAND[a.band].start) < (b.start_time || BAND[b.band].start)? -1: 1));
@@ -1013,8 +1077,11 @@ const card = $("quota-card");
 if (!ME ||!ME.quota_wage) { card.style.display = "none"; return;}
 const now = bizDay(); // 対象月は営業日の月（深夜0〜5時は前日の月）
 const threshold = ME.quota_threshold || 3000000;
+const seq0 = DB.readErrSeq;
 const sales = await DB.getMonthlySales(now.getFullYear(), now.getMonth());
 card.style.display = "block";
+// 読み取り失敗時は「未集計」と誤認させないようエラー表示にする
+if (loadErrorBanner($("quota-body"), () => renderQuotaCard(), seq0)) return;
 if (sales == null) {
 $("quota-body").innerHTML =
 `<div class="quota-sales">今月の売上はまだ集計されていません</div>` +
@@ -1189,12 +1256,15 @@ startAdminClock();
 const now = new Date();
 const bday = bizDay(now);
 const today = fmtDate(bday);
+const seq0 = DB.readErrSeq;
 const shifts = await DB.listShifts(bday.getFullYear(), bday.getMonth());
 const todayShifts = shifts.filter((s) => s.date === today);
+const shiftsReadFailed = DB.readErrSeq > seq0;
 // 22:00〜翌5:00は出勤タップのみ社員を勤務中カウント・出勤中一覧から外す（表示のみ）。
 const working = records.filter((r) => (currentStatus(r) === "working" || currentStatus(r) === "break") &&!hideCheckInOnly(r.staff_id));
-$("ah-summary").innerHTML =
-`勤務中 <b>${working.length}名</b> / 本日のシフト ${todayShifts.length}件`;
+$("ah-summary").innerHTML = shiftsReadFailed
+? "本日のシフトを読み込めませんでした。通信を確認して、もう一度開いてください"
+: `勤務中 <b>${working.length}名</b> / 本日のシフト ${todayShifts.length}件`;
 $("ah-working-count").textContent = `${working.length}名`;
 $("ah-working").innerHTML = working
 .map((r) => `<span class="working-chip${currentStatus(r) === "break"? " break": ""}">${esc(staffName(r.staff_id))}${staleLabel(r)}${currentStatus(r) === "break"? "（休憩中）": ""}</span>`)
@@ -1396,6 +1466,9 @@ $("corr-time").value = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 $("corr-stamp").addEventListener("change", prefillCorrectionInputs);
 $("btn-submit-correction").addEventListener("click", async () => {
+const btn = $("btn-submit-correction");
+if (!guardStart(btn)) return; // 送信中の連打対策
+try {
 const selVal = $("corr-stamp").value;
 const date = $("corr-date").value, time = $("corr-time").value;
 if (!date || !time) { toast("正しい日付と時刻を入れてね"); return; }
@@ -1440,14 +1513,18 @@ if (corrErr) { toast("保存できませんでした。もう一度試してね"
 $("corr-reason").value = "";
 toast("訂正をお願いしました。結果はお知らせで届きます");
 renderCorrections(); refreshInboxBadge();
+} finally { guardEnd(btn); }
 });
 // 管理者用：お知らせ画面に承認待ちの訂正依頼を出す
 async function renderAdminCorrections() {
 const card = $("admin-corrections-card");
 if (!ME || (ME.role !== "admin" && ME.role !== "subadmin")) { card.style.display = "none"; return; }
+const seq0 = DB.readErrSeq;
 const list = await DB.pendingCorrectionRequests();
 card.style.display = "block";
 const box = $("pending-corrections");
+// 読み取り失敗時は「新しい依頼はありません」と誤認させない
+if (DB.readErrSeq > seq0) { box.innerHTML = "読み込めませんでした。通信を確認して、もう一度開いてください"; return; }
 if (!list.length) { box.innerHTML = "新しい依頼はありません"; return; }
 box.innerHTML = "";
 list.forEach((c) => {
@@ -1501,7 +1578,14 @@ async function renderRequest() {
 const { y, m} = reqState;
 $("req-month-title").textContent = `${y}年${m + 1}月`;
 $("request-title").textContent = `${y}年${m + 1}月のシフト希望`;
+const seq0 = DB.readErrSeq;
 const myReqs = await DB.myRequests(ME.id, y, m);
+// 読み取り失敗時は「未提出」と誤認させないようエラー表示にする
+if (loadErrorBanner($("req-calendar"), () => renderRequest(), seq0)) {
+$("deadline-banner").className = "banner";
+$("my-requests").textContent = "読み込めませんでした";
+return;
+}
 const reqMap = new Map(myReqs.map((r) => [r.date + "|" + r.band, r]));
 const reqDates = new Set(myReqs.map((r) => r.date));
 
@@ -1604,6 +1688,9 @@ submitBtn.disabled = false;
 }
 });
 $("btn-copy-prev").addEventListener("click", async () => {
+const btn = $("btn-copy-prev");
+if (!guardStart(btn)) return; // 送信中の連打対策
+try {
 const prev = new Date(reqState.y, reqState.m - 1, 1);
 const prevReqs = await DB.myRequests(ME.id, prev.getFullYear(), prev.getMonth());
 if (!prevReqs.length) { toast("前月の希望がありませんでした"); return;}
@@ -1623,6 +1710,7 @@ const err2 = await DB.addRequests(rows);
 if (err2) { toast("保存できませんでした。もう一度試してね"); return;}
 toast(`前月から${rows.length}件コピーして提出しました`);
 renderRequest();
+} finally { guardEnd(btn); }
 });
 
 // ============================================================
@@ -1634,7 +1722,13 @@ const BAND_SHORT = { lunch: "昼", dinner: "D", late: "深夜"};
 async function renderSchedule() {
 const { y, m} = schState;
 $("sch-month-title").textContent = `${y}年${m + 1}月`;
+const seq0 = DB.readErrSeq;
 const shifts = await DB.listShifts(y, m);
+// 読み取り失敗時は空のカレンダー（全日シフトなし）にせずエラー表示にする
+if (loadErrorBanner($("sch-calendar"), () => renderSchedule(), seq0)) {
+$("day-detail-card").style.display = "none";
+return;
+}
 const byDate = new Map();
 shifts.forEach((s) => {
 if (!byDate.has(s.date)) byDate.set(s.date, []);
@@ -1856,7 +1950,9 @@ else C = 1950000;
 basicDeduction = 580000;
 } else {
 // 令和9年分以降（支給が2027年1月〜）：給与所得控除の最低保障額だけ変更
-if (A <= 1900000) C = 690000;
+// 第1帯の境界は年額換算 2,033,333 円（電算機特例の月額表で月額169,444円が
+// 境界のため。第2帯 A×0.3+80,000 と連続する点）。
+if (A <= 2033333) C = 690000;
 else if (A <= 3600000) C = A * 0.3 + 80000;
 else if (A <= 6600000) C = A * 0.2 + 440000;
 else if (A <= 8500000) C = A * 0.1 + 1100000;
@@ -2167,7 +2263,25 @@ const { y, m} = payState;
 $("pay-month-title").textContent = `${y}年${m + 1}月分`;
 $("pay-slip-title").textContent = `給料支払明細書（${y}年${m + 1}月分）`;
 $("pay-staff-name").textContent = ME.name;
+// 読み込み中は前の月の金額が残って見えないよう、先に消して表示を出す
+lastPayroll = null;
+$("pay-net").textContent = "読み込み中…";
+$("pay-cross-amount").textContent = "読み込み中…";
+$("pay-cross-formula").textContent = "";
+$("pay-cross-table").innerHTML = "";
+$("pay-attendance").innerHTML = "";
+$("pay-earnings").innerHTML = "";
+$("pay-deductions").innerHTML = "";
+$("pay-remarks").innerHTML = "";
+$("pay-estimate-card").style.display = "none";
+const seq0 = DB.readErrSeq;
 const p = await computePayroll(ME, y, m);
+// 読み取り失敗時は ¥0 の明細と誤認させないようエラー表示にする
+if (loadErrorBanner($("pay-remarks"), () => renderPay(), seq0)) {
+$("pay-net").textContent = "読み込めませんでした";
+$("pay-cross-amount").textContent = "読み込めませんでした";
+return;
+}
 lastPayroll = p;
 await renderShiftEstimate(y, m);
 $("pay-net").textContent = fmtYen(p.net);
@@ -2216,6 +2330,7 @@ $("pay-next").addEventListener("click", () => { shiftMonth(payState, 1); renderP
 function payslipText() {
 const p = lastPayroll; if (!p) return "";
 const L = [];
+if (DEMO) L.push(DEMO_NOTE);
 L.push(`給料支払明細書（${payState.y}年${payState.m + 1}月分）`);
 L.push(`${ME.name} 殿`);
 L.push("");
@@ -2253,6 +2368,11 @@ if (!w) { toast("ポップアップがブロックされました"); return;}
 const trs = (items, totalLabel, total) =>
 items.map((i) => `<tr><td>${esc(i.label)}</td><td class="num">${fmtYen(i.amount)}</td></tr>`).join("") +
 `<tr class="total"><td>${totalLabel}</td><td class="num">${fmtYen(total)}</td></tr>`;
+// 画面表示と揃える：支払予定日と、退勤なし・時刻異常の警告も印刷に出す
+const printPayDate = new Date(payState.y, payState.m + 1, PR.payDay);
+const warnLines = [];
+if (p.openRecords && p.openRecords.length) warnLines.push(`⚠ 退勤打刻がない日があります（${p.openRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日の給与は計算に入っていません。打刻の訂正依頼を出してください。`);
+if (p.invalidRecords && p.invalidRecords.length) warnLines.push(`⚠ 時刻異常${p.invalidRecords.length}日（${p.invalidRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）：退勤が出勤より前の日があります。この日の労働時間は0として計算しています。打刻の訂正依頼を出してください。`);
 w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
 <title>給料支払明細書</title><style>
 @page{size:A4 portrait;margin:14mm}
@@ -2270,7 +2390,9 @@ h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8
 .foot{text-align:right;margin-top:24px;font-weight:700}
 </style></head><body>
 <h1>給料支払明細書（${payState.y}年${payState.m + 1}月分）</h1>
+${DEMO? `<div style="color:#B00;font-weight:700">${DEMO_NOTE}</div>`: ""}
 <div class="name">${esc(ME.name)} 殿</div>
+<div>支払予定日：${printPayDate.getFullYear()}年${printPayDate.getMonth() + 1}月${PR.payDay}日</div>
 <h2>勤怠</h2>
 <table>
 <tr><th>労働期間</th><td>${p.period}</td><th>労働日数</th><td>${p.days}日</td></tr>
@@ -2281,6 +2403,7 @@ h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8
 <h2>控除額</h2>
 <table>${trs(p.deductions, "控除合計", p.dedTotal)}</table>
 <div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
+${warnLines.length? `<div style="color:#B00;font-weight:700;margin:8px 0">${warnLines.map(esc).join("<br>")}</div>`: ""}
 <div>備考：所属店舗 ${esc(ME.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です</div>
 <div class="foot">株式会社H&Kグループ</div>
 <script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
@@ -2325,7 +2448,13 @@ badge.textContent = unread;
 }
 async function renderInbox() {
 renderAdminCorrections();
+const seq0 = DB.readErrSeq;
 const list = await DB.listNotifications(ME.id);
+// 読み取り失敗時は「お知らせなし」と誤認させないようエラー表示にする
+if (loadErrorBanner($("notice-list"), () => renderInbox(), seq0)) {
+$("notice-empty").style.display = "none";
+return;
+}
 $("notice-empty").style.display = list.length? "none": "block";
 const typeLabel = {
 work_request: "出勤のお願い", rejection: "シフト希望について",
@@ -2478,10 +2607,12 @@ const admState = { y: bizDay().getFullYear(), m: bizDay().getMonth(),
 day: bizDate(), editDate: bizDate(), payDetailId: null};
 let admPayrolls = []; // {staff, p} 給与一覧の計算結果（CSV・コピー用に保持）
 const IS_ADMIN = () =>!!ME && ME.role === "admin";
-// 神坂さん本人（ログイン中の管理者）の行は、給与アプリ（hk-payroll）の
-// isOwnerRow と同じ基準で、給与一覧・CSV の対象から除外する
-// （本人は従業員扱いではないため）。
-const isOwnerRow = (s) =>!DEMO &&!!ME && s.id === ME.id;
+// 神坂さん本人の行は、給与一覧・CSV・コピー出力の対象から除外する
+// （本人は従業員扱いではないため）。判定は閲覧者やデモ/本番に依らず
+// 「role が admin のスタッフ行」で行う（admin は神坂さんのみ。
+// 柳村さんは subadmin）。ログイン中のユーザー本人かで判定すると、
+// 本人以外が管理画面を開いた場合に神坂さんの行が混入してしまうため。
+const isOwnerRow = (s) =>!!s && s.role === "admin";
 
 async function renderAdmin() {
 if (!IS_ADMIN()) return;
@@ -2500,7 +2631,14 @@ $("adm-next").addEventListener("click", () => { shiftMonth(admState, 1); admStat
 // ---------- 1. シフト希望の提出状況 ----------
 async function renderAdminRequests() {
 const { y, m} = admState;
+const seq0 = DB.readErrSeq;
 const reqs = await DB.listAllRequests(y, m);
+// 読み取り失敗時は「全員未提出」と誤認させないようエラー表示にする
+if (loadErrorBanner($("adm-req-calendar"), () => renderAdminRequests(), seq0)) {
+$("adm-req-summary").textContent = "読み込めませんでした";
+$("adm-req-list").innerHTML = "";
+return;
+}
 const byStaff = new Map();
 reqs.forEach((r) => {
 if (!byStaff.has(r.staff_id)) byStaff.set(r.staff_id, []);
@@ -2550,7 +2688,7 @@ return `<div class="req-line ${b}"><span class="req-band">${BAND_SHORT[b]}</span
 }).join("");
 const dowCls = date.getDay() === 0? " sun": date.getDay() === 6? " sat": "";
 return `<button class="cal-day${closed? " closed": ""}${dowCls}" data-date="${ds}">
-<span class="dnum">${d}</span>${closed? '<span class="tag">定休日</span>': lines}</button>`;
+<span class="dnum">${d}</span>${lines}${closed? '<span class="tag">定休日</span>': ""}</button>`;
 }, (ds) => renderAdminReqDay(ds, reqByDate.get(ds) || []));
 }
 function renderAdminReqDay(ds, dayReqs) {
@@ -2780,6 +2918,9 @@ toast(`${targets.length}名に確定のお知らせを送りました`);
 });
 }
 $("btn-adm-month-requests").addEventListener("click", async () => {
+const btn = $("btn-adm-month-requests");
+if (!guardStart(btn)) return; // 送信中の連打対策
+try {
 const { y, m} = admState;
 const reqs = (await DB.listAllRequests(y, m)).filter((r) => r.status!== "rejected");
 if (!reqs.length) { toast("今月の希望はありませんでした"); return;}
@@ -2795,11 +2936,16 @@ if (e) failCount++;
 if (failCount) toast(`${todo.length - failCount}件は反映しましたが、${failCount}件は保存できませんでした`);
 else toast(todo.length? `${todo.length}件の希望を確定シフトに反映しました`: "希望はすべて反映済みでした");
 renderAdminEditor(); renderAdminDay();
+} finally { guardEnd(btn); }
 });
 
 // ---------- 4. 給与一覧と個人明細 ----------
 async function renderAdminPayrolls() {
 const { y, m} = admState;
+// 読み込み中は前の月の金額が残って見えないよう、先に消して表示を出す
+$("adm-pay-list").innerHTML = '<p class="hint">読み込み中…</p>';
+$("adm-pay-detail").innerHTML = "";
+const seq0 = DB.readErrSeq;
 admPayrolls = [];
 for (const s of STAFF) {
 if (isOwnerRow(s)) continue; // 神坂さん本人は給与一覧の対象外
@@ -2813,6 +2959,12 @@ const e = await computeShiftEstimate(s, y, m);
 if (e.shiftCount > 0) est = e;
 }
 admPayrolls.push({ staff: s, p, est });
+}
+// 読み取り失敗時は ¥0 の一覧と誤認させないようエラー表示にする
+// （計算途中の admPayrolls は CSV・コピーに混ぜないよう捨てる）
+if (loadErrorBanner($("adm-pay-list"), () => renderAdminPayrolls(), seq0)) {
+admPayrolls = [];
+return;
 }
 $("adm-pay-list").innerHTML = admPayrolls.map(({ staff: s, p, est }, i) => est?
 `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
@@ -2902,13 +3054,16 @@ ded("子ども・子育て支援金"), ded("前払金"), ded("住民税"), p.ded
 }
 function buildPayrollCsv() {
 const escCsv = (v) => { const t = String(v); return /[",\n]/.test(t)? `"${t.replace(/"/g, '""')}"`: t;};
-const lines = [PAYROLL_CSV_COLS.join(",")];
+const lines = [];
+if (DEMO) lines.push(DEMO_NOTE);
+lines.push(PAYROLL_CSV_COLS.join(","));
 admPayrolls.filter(({ staff: s }) =>!isOwnerRow(s))
 .forEach(({ staff: s, p}) => lines.push(payrollCsvRow(s, p).map(escCsv).join(",")));
 return lines.join("\r\n");
 }
 function payrollAllText() {
 const L = [`給与データ（${admState.y}年${admState.m + 1}月分）`, "株式会社H&Kグループ", ""];
+if (DEMO) L.push(DEMO_NOTE, "");
 admPayrolls.forEach(({ staff: s, p}) => {
 L.push(`■ ${s.name}`);
 L.push(`労働日数：${p.days}日／労働時間：${p.payType === "salary"? "—": fmtHM(p.workMin)}／所定時間外労働：${p.payType === "salary"? "—": fmtHM(p.otMin + p.weekOtMin)}`);
@@ -2958,6 +3113,9 @@ if (document.activeElement!== $("adm-sales-input"))
 $("adm-sales-input").value = cur == null? "": cur;
 }
 $("btn-adm-sales-save").addEventListener("click", async () => {
+const btn = $("btn-adm-sales-save");
+if (!guardStart(btn)) return; // 送信中の連打対策
+try {
 const raw = $("adm-sales-input").value;
 const v = Number(raw);
 if (raw === "" ||!Number.isFinite(v) || v < 0) { toast("売上（円）を数字で入れてね"); return;}
@@ -2966,6 +3124,7 @@ if (sErr) { toast("売上を保存できませんでした。もう一度試し�
 toast(`${admState.y}年${admState.m + 1}月の売上を登録しました`);
 renderAdminSales();
 renderAdminPayrolls(); // ノルマ判定が変わるため給与一覧も更新する
+} finally { guardEnd(btn); }
 });
 
 // ---------- 7. 打刻の訂正依頼への導線 ----------
