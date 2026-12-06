@@ -1,0 +1,410 @@
+name: Deploy toshikoshi reservation notify
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Add notified_at column to toshikoshi_reservations
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          sql = "alter table public.toshikoshi_reservations add column if not exists notified_at timestamptz;"
+          req = urllib.request.Request(
+              f"https://api.supabase.com/v1/projects/{REF}/database/query",
+              data=json.dumps({"query": sql}).encode(),
+              headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+              method="POST")
+          with urllib.request.urlopen(req, timeout=120) as r:
+              print("SQL result:", r.read().decode())
+          print("COLUMN_DONE")
+          PYEOF
+      - name: Write function sources
+        run: |
+          mkdir -p supabase/functions/_shared supabase/functions/toshikoshi-reservation-created
+          printf 'project_id = "karamenya-staff"\n' > supabase/config.toml
+          cat > supabase/functions/_shared/notify.ts <<'EOF_NOTIFY_TS'
+          // ============================================================
+          // 通知の共通処理（Edge Functions 用）
+          // - notifications テーブルへ履歴を INSERT（service role）
+          // - push_subscriptions を引いて Web Push を送信
+          // 必要な Secrets（supabase secrets set ...）:
+          //   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  … Edge Functions に自動注入
+          //   VAPID_KEYS_JSON    … VAPID鍵ペアのJWK JSON（生成方法は docs/notifications.md）
+          //   VAPID_SUBJECT      … 例: mailto:h.kgroup0901@gmail.com
+          //   WEBHOOK_SECRET     … Database Webhook からの呼び出し検証用
+          // ============================================================
+          import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
+          import { ApplicationServer, importVapidKeys } from "jsr:@negrel/webpush";
+
+          export const BAND_LABEL: Record<string, string> = {
+            lunch: "ランチ 11:00–15:00",
+            dinner: "ディナー 18:00–22:00",
+            late: "深夜 22:00–27:00",
+          };
+          export const DOW = ["日", "月", "火", "水", "木", "金", "土"];
+
+          export function adminClient(): SupabaseClient {
+            return createClient(
+              Deno.env.get("SUPABASE_URL")!,
+              Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+              { auth: { persistSession: false } },
+            );
+          }
+
+          export const corsHeaders = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers":
+              "authorization, x-client-info, apikey, content-type, x-webhook-secret",
+          };
+
+          export function jsonResponse(body: unknown, status = 200): Response {
+            return new Response(JSON.stringify(body), {
+              status,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+
+          /** 呼び出し元の検証。
+           *  許可するのは次の2経路だけ：
+           *   (a) x-webhook-secret が環境変数 WEBHOOK_SECRET と一致する
+           *       （pg_cron / pg_net トリガーからの呼び出し）
+           *   (b) Authorization: Bearer <ユーザーのアクセストークン> で、
+           *       Supabase Auth（/auth/v1/user）で正規ユーザーと確認できる
+           *       （アプリからの sb.functions.invoke。supabase-js はログイン中の
+           *        ユーザーのアクセストークンを Authorization に付ける）
+           *  anon キーだけの呼び出しは、正規の JWT ではあるが「誰でも知っている
+           *  公開キー」なので拒否する。呼び出し側は await が必要。 */
+          export async function isAuthorized(req: Request): Promise<boolean> {
+            const secret = Deno.env.get("WEBHOOK_SECRET");
+            if (secret && req.headers.get("x-webhook-secret") === secret) return true;
+            const auth = req.headers.get("authorization");
+            if (!auth) return false;
+            const token = auth.replace(/^Bearer\s+/i, "").trim();
+            if (!token) return false;
+            const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+            if (anonKey && token === anonKey) return false; // anon キー単体は拒否
+            const url = Deno.env.get("SUPABASE_URL");
+            if (!url) return false;
+            try {
+              const res = await fetch(`${url}/auth/v1/user`, {
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  ...(anonKey ? { apikey: anonKey } : {}),
+                },
+              });
+              if (!res.ok) return false;
+              const user = await res.json().catch(() => null);
+              return !!(user && user.id);
+            } catch (e) {
+              console.error("isAuthorized: auth check failed:", e);
+              return false;
+            }
+          }
+
+          // ---------- Web Push ----------
+          let appServerPromise: Promise<ApplicationServer> | null = null;
+          function getAppServer(): Promise<ApplicationServer> {
+            if (!appServerPromise) {
+              appServerPromise = (async () => {
+                const keysJson = Deno.env.get("VAPID_KEYS_JSON");
+                if (!keysJson) throw new Error("VAPID_KEYS_JSON is not set");
+                const vapidKeys = await importVapidKeys(JSON.parse(keysJson));
+                return await ApplicationServer.new({
+                  contactInformation: Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com",
+                  vapidKeys,
+                });
+              })();
+            }
+            return appServerPromise;
+          }
+
+          async function sendPushToStaff(
+            sb: SupabaseClient,
+            staffId: string,
+            payload: { title: string; body: string; url?: string },
+          ): Promise<boolean> {
+            const { data: subs, error: subsErr } = await sb
+              .from("push_subscriptions")
+              .select("id, endpoint, subscription")
+              .eq("staff_id", staffId);
+            if (subsErr) {
+              console.error("push_subscriptions fetch failed:", subsErr);
+              return false;
+            }
+            if (!subs || subs.length === 0) return false;
+
+            let server: ApplicationServer;
+            try {
+              server = await getAppServer();
+            } catch (e) {
+              console.error("VAPID not configured:", e);
+              return false;
+            }
+
+            let sent = false;
+            for (const row of subs) {
+              try {
+                const subscriber = server.subscribe(row.subscription);
+                // @negrel/webpush: pushMessageJSON が無いバージョンでは pushTextMessage を使う
+                const anySub = subscriber as unknown as Record<string, Function>;
+                if (typeof anySub.pushMessageJSON === "function") {
+                  await anySub.pushMessageJSON(payload, {});
+                } else {
+                  await anySub.pushTextMessage(JSON.stringify(payload), {});
+                }
+                sent = true;
+              } catch (e) {
+                const status = (e as { statusCode?: number; status?: number })?.statusCode
+                  ?? (e as { status?: number })?.status;
+                console.error("push failed:", row.endpoint, e);
+                // 購読が失効していたら削除する
+                if (status === 404 || status === 410) {
+                  await sb.from("push_subscriptions").delete().eq("id", row.id);
+                }
+              }
+            }
+            return sent;
+          }
+
+          // ---------- 通知の登録＋送信 ----------
+          export interface NotifyInput {
+            type: string;
+            title: string;
+            body: string;
+            workRequestId?: string | null;
+            url?: string;
+          }
+
+          /** 1名のスタッフへ：履歴を残し、Push も送る。戻り値：通知履歴を登録できたら true */
+          export async function notifyStaff(
+            sb: SupabaseClient,
+            staffId: string,
+            input: NotifyInput,
+          ): Promise<boolean> {
+            const { data: notif, error } = await sb
+              .from("notifications")
+              .insert({
+                staff_id: staffId,
+                type: input.type,
+                title: input.title,
+                body: input.body,
+                work_request_id: input.workRequestId ?? null,
+              })
+              .select("id")
+              .single();
+            if (error) {
+              console.error("notifications insert failed:", error);
+              return false;
+            }
+            const pushed = await sendPushToStaff(sb, staffId, {
+              title: input.title,
+              body: input.body,
+              url: input.url ?? "./index.html#inbox",
+            });
+            if (pushed) {
+              await sb.from("notifications").update({ pushed: true }).eq("id", notif.id);
+            }
+            return true;
+          }
+
+          /** 管理者（admin）と副管理者（subadmin）全員へ。
+           *  戻り値：全員分の通知履歴を登録できたら true（1件でも失敗したら false）。
+           *  呼び出し側で「通知できた前提」のフラグを立てている場合は、
+           *  false のときにフラグを戻して再試行可能にすること。 */
+          export async function notifyAdmins(
+            sb: SupabaseClient,
+            input: NotifyInput,
+          ): Promise<boolean> {
+            const { data: admins, error } = await sb
+              .from("staff")
+              .select("id")
+              .in("role", ["admin", "subadmin"])
+              .eq("active", true);
+            if (error) {
+              console.error("notifyAdmins: staff fetch failed:", error);
+              return false;
+            }
+            let ok = true;
+            for (const a of admins ?? []) {
+              if (!(await notifyStaff(sb, a.id, input))) ok = false;
+            }
+            return ok;
+          }
+
+          /** '2026-12-05' -> '12月5日（金）' （実行環境のタイムゾーンに依存しないよう文字列から直接組み立てる） */
+          export function fmtDateJP(isoDate: string): string {
+            const [y, m, d] = isoDate.split("-").map(Number);
+            const dow = DOW[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+            return `${m}月${d}日（${dow}）`;
+          }
+
+          /** ISO日時を日本時間の「M月D日（曜） H:MM」に整形する。
+           *  Edge Functions は UTC で動くため、+9時間してから UTC ゲッターで読む。 */
+          export function fmtDateTimeJP(iso: string): string {
+            const jst = new Date(new Date(iso).getTime() + 9 * 60 * 60 * 1000);
+            const hhmm = `${jst.getUTCHours()}:${String(jst.getUTCMinutes()).padStart(2, "0")}`;
+            return `${fmtDateJP(jst.toISOString().slice(0, 10))} ${hhmm}`;
+          }
+          EOF_NOTIFY_TS
+          cat > supabase/functions/toshikoshi-reservation-created/index.ts <<'EOF_TOSHI_TS'
+          // ============================================================
+          // 年越し辛麺の予約が入ったら、管理者・副管理者へ通知する
+          // 起動経路:
+          //   Database Webhook（トリガー）: toshikoshi_reservations の INSERT
+          //     body = { type:'INSERT', table:'toshikoshi_reservations', record:{...} }
+          //   直接 invoke（テスト用）: body = { reservation_id }
+          // 対象は status='未確定' の予約だけ（お客様が予約ページから入れた分）。
+          // 店側が名簿から「確定」で追加した分は通知しない。
+          // notified_at の claim で二重通知を防止する。
+          // 通知本文に電話番号は含めない（ロック画面に出るため）。
+          // ============================================================
+          import {
+            adminClient, notifyAdmins, isAuthorized, jsonResponse, corsHeaders,
+          } from "../_shared/notify.ts";
+
+          Deno.serve(async (req) => {
+            if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+            if (!(await isAuthorized(req))) return jsonResponse({ error: "unauthorized" }, 401);
+
+            const body = await req.json().catch(() => ({}));
+            const sb = adminClient();
+
+            const reservationId = body.record?.id ?? body.reservation_id;
+            if (!reservationId) return jsonResponse({ error: "reservation_id required" }, 400);
+
+            const { data: r, error } = await sb
+              .from("toshikoshi_reservations")
+              .select("*")
+              .eq("id", reservationId)
+              .single();
+            if (error || !r) return jsonResponse({ error: "reservation not found" }, 404);
+            if (r.status !== "未確定") {
+              return jsonResponse({ ok: true, skipped: "not a web reservation" });
+            }
+
+            // 二重通知の防止：claim を取れた1回だけが通知する
+            const { data: claimed } = await sb
+              .from("toshikoshi_reservations")
+              .update({ notified_at: new Date().toISOString() })
+              .eq("id", r.id)
+              .is("notified_at", null)
+              .select("id");
+            if (!claimed || claimed.length === 0) {
+              return jsonResponse({ ok: true, skipped: "already notified" });
+            }
+
+            const tops = r.tops && r.tops !== "なし" ? `\nトッピング：${r.tops}` : "";
+            const memo = r.memo ? `\n備考：${r.memo}` : "";
+            const ok = await notifyAdmins(sb, {
+              type: "info",
+              title: "年越し辛麺の予約が入りました",
+              body:
+                `${r.name} 様／12月30日 ${r.pickup_slot} 受取\n` +
+                `${r.flavor}（${r.spice}辛）× ${r.qty}／麺：${r.noodle}／${r.size}` +
+                tops + memo +
+                `\n合計 ¥${Number(r.total).toLocaleString()}\n` +
+                `名簿で確認して、公式LINEの返信で確定してください。`,
+              url: "https://hk-group0901.github.io/toshikoshi-admin/",
+            });
+
+            return jsonResponse({ ok, notified: ok });
+          });
+          EOF_TOSHI_TS
+      - name: Deploy function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase link --project-ref wdbkdwhtocbdaufxufqs
+          supabase functions deploy toshikoshi-reservation-created --no-verify-jwt --yes
+          echo FUNCTION_DEPLOYED
+      - name: Create trigger, E2E test, cleanup
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, re, time, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+
+          # 既存トリガーの定義から WEBHOOK_SECRET を取り出す（値は表示しない）
+          out = run_query(
+              "select pg_get_triggerdef(oid) as def from pg_trigger "
+              "where tgname = 'notify-work-request-created';")
+          rows = json.loads(out)
+          assert rows, "existing trigger not found"
+          m = re.search(r"karamenya_notify_webhook\('[^']+',\s*'([^']+)'\)", rows[0]["def"])
+          assert m, "secret not found in trigger def"
+          secret = m.group(1)
+          print("webhook secret extracted (value hidden)")
+
+          url = f"https://{REF}.supabase.co/functions/v1/toshikoshi-reservation-created"
+          sql = f"""
+            DROP TRIGGER IF EXISTS "notify-toshikoshi-reservation-created" ON public.toshikoshi_reservations;
+            CREATE TRIGGER "notify-toshikoshi-reservation-created"
+            AFTER INSERT ON public.toshikoshi_reservations
+            FOR EACH ROW
+            EXECUTE FUNCTION public.karamenya_notify_webhook('{url}', '{secret}');
+          """
+          run_query(sql)
+          print("trigger created: notify-toshikoshi-reservation-created")
+
+          verify = run_query(
+              "select trigger_name from information_schema.triggers "
+              "where trigger_name = 'notify-toshikoshi-reservation-created';")
+          print("Verify trigger:", verify)
+
+          # ---- E2E テスト: テスト予約を入れて通知が作られるか確認 ----
+          run_query("""
+            insert into public.toshikoshi_reservations
+              (name, tel, pickup_slot, flavor, spice, noodle, garlic, size, soup, tops,
+               qty, unit_price, container_price, total, memo, status)
+            values
+              ('通知テスト（削除されます）', '000-0000-0000', '11:00', '辛麺', 5,
+               'こんにゃく麺', '普通', 'レギュラー', 'ふつう', 'なし',
+               1, 1140, 110, 1250, 'E2Eテスト', '未確定');
+          """)
+          print("test reservation inserted; waiting for notification...")
+          found = None
+          for i in range(24):
+              time.sleep(5)
+              out = run_query(
+                  "select id, staff_id, title, pushed from public.notifications "
+                  "where type = 'info' and title like '%年越し辛麺の予約%' "
+                  "and body like '%通知テスト%' order by created_at desc;")
+              rows = json.loads(out)
+              if rows:
+                  found = rows
+                  break
+              print(f"  poll {i + 1}: not yet")
+          assert found, "E2E FAILED: notification was not created within 120s"
+          print("E2E notification rows:", json.dumps(found, ensure_ascii=False))
+          print("E2E pushed flags:", [r["pushed"] for r in found])
+
+          # ---- 後片付け: テスト予約とテスト通知を消す ----
+          run_query("delete from public.notifications where body like '%通知テスト（削除されます）%';")
+          run_query("delete from public.toshikoshi_reservations where name = '通知テスト（削除されます）';")
+          left = run_query(
+              "select (select count(*) from public.toshikoshi_reservations "
+              "where name = '通知テスト（削除されます）') as res_left, "
+              "(select count(*) from public.notifications "
+              "where body like '%通知テスト（削除されます）%') as notif_left;")
+          print("Cleanup verify:", left)
+          print("TOSHIKOSHI_NOTIFY_DONE")
+          PYEOF
