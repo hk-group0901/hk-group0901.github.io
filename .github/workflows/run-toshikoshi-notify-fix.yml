@@ -1,0 +1,78 @@
+name: Fix toshikoshi notify (grant service_role + E2E)
+on:
+  workflow_dispatch:
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Grant, cleanup leftover, E2E retest
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, time, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+
+          def run_query(sql):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read().decode()
+
+          # 1) service_role へ権限付与（Edge Function が読めるようにする）
+          run_query("grant select, insert, update, delete on public.toshikoshi_reservations to service_role;")
+          priv = run_query(
+              "select has_table_privilege('service_role', 'public.toshikoshi_reservations', 'select') as can_select, "
+              "has_table_privilege('service_role', 'public.toshikoshi_reservations', 'update') as can_update;")
+          print("service_role privileges:", priv)
+          print("GRANT_DONE")
+
+          # 2) 前回E2Eで残ったテスト予約を削除
+          run_query("delete from public.toshikoshi_reservations where name = '通知テスト（削除されます）';")
+          left = run_query(
+              "select count(*) as c from public.toshikoshi_reservations "
+              "where name = '通知テスト（削除されます）';")
+          print("leftover after cleanup:", left)
+
+          # 3) E2E再検証: テスト予約を入れて通知が作られるか確認
+          run_query("""
+            insert into public.toshikoshi_reservations
+              (name, tel, pickup_slot, flavor, spice, noodle, garlic, size, soup, tops,
+               qty, unit_price, container_price, total, memo, status)
+            values
+              ('通知テスト（削除されます）', '000-0000-0000', '11:00', '辛麺', 5,
+               'こんにゃく麺', '普通', 'レギュラー', 'ふつう', 'なし',
+               1, 1140, 110, 1250, 'E2Eテスト', '未確定');
+          """)
+          print("test reservation inserted; waiting for notification...")
+          found = None
+          for i in range(24):
+              time.sleep(5)
+              out = run_query(
+                  "select id, staff_id, title, pushed from public.notifications "
+                  "where type = 'info' and title like '%年越し辛麺の予約%' "
+                  "and body like '%通知テスト%' order by created_at desc;")
+              rows = json.loads(out)
+              if rows:
+                  found = rows
+                  break
+              print(f"  poll {i + 1}: not yet")
+          assert found, "E2E FAILED: notification was not created within 120s"
+          print("E2E notification rows:", json.dumps(found, ensure_ascii=False))
+          print("E2E pushed flags:", [r["pushed"] for r in found])
+
+          # 4) 後片付け
+          run_query("delete from public.notifications where body like '%通知テスト（削除されます）%';")
+          run_query("delete from public.toshikoshi_reservations where name = '通知テスト（削除されます）';")
+          left = run_query(
+              "select (select count(*) from public.toshikoshi_reservations "
+              "where name = '通知テスト（削除されます）') as res_left, "
+              "(select count(*) from public.notifications "
+              "where body like '%通知テスト（削除されます）%') as notif_left;")
+          print("Cleanup verify:", left)
+          print("TOSHIKOSHI_FIX_DONE")
+          PYEOF
