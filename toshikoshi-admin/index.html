@@ -57,21 +57,11 @@ button.small{ padding:7px 12px; font-size:13px;}
 <h1>年越し<span class="gold">辛麺</span> 予約名簿</h1>
 <p class="shop">辛麺屋 物語 中町本店｜お受け取り：12月30日（水）11:00〜17:00</p>
 
-<div id="loginCard" class="card hidden">
-<h3 style="margin-bottom:10px">ログインが必要です</h3>
-<p class="note" style="margin-bottom:10px">予約名簿はお客様の個人情報を含むため、スタッフアプリと同じアカウント（管理者・副管理者）でログインしてください。</p>
-<input type="email" id="li-email" placeholder="メールアドレス" autocomplete="username">
-<input type="password" id="li-pass" placeholder="パスワード" autocomplete="current-password">
-<button id="li-btn" style="width:100%">ログイン</button>
-<div class="err" id="li-err"></div>
-</div>
-
-<div id="main" class="hidden">
+<div id="main">
 <div class="bar2">
 <span id="updatedAt" class="note"></span>
 <span>
 <button class="ghost small" id="reloadBtn">更新</button>
-<button class="ghost small" id="logoutBtn">ログアウト</button>
 </span>
 </div>
 <button class="addbtn" id="addToggle">＋ 店側で予約を追加（電話・店頭）</button>
@@ -112,60 +102,9 @@ var SB = "https://wdbkdwhtocbdaufxufqs.supabase.co";
 var ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc";
 var token = ANON;
 var rows = [];
-var SKEY = "toshikoshi_admin_session";
 
 function yen(n){ return "¥" + n.toLocaleString();}
 function esc(s){ return String(s == null? "": s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
-
-/* ===== ログイン（スタッフアプリと同じアカウント） ===== */
-function saveSession(s){ try{ localStorage.setItem(SKEY, JSON.stringify(s));}catch(e){}}
-function readSession(){ try{ var s = JSON.parse(localStorage.getItem(SKEY) || "null"); return s && s.access_token? s: null;}catch(e){ return null;}}
-function clearSession(){ try{ localStorage.removeItem(SKEY);}catch(e){} token = ANON;}
-function showLogin(msg){
-document.getElementById("main").classList.add("hidden");
-document.getElementById("loginCard").classList.remove("hidden");
-if(msg) document.getElementById("li-err").textContent = msg;
-}
-function showMain(){
-document.getElementById("loginCard").classList.add("hidden");
-document.getElementById("main").classList.remove("hidden");
-}
-async function authPost(path, body){
-var r = await fetch(SB + path, { method: "POST",
-headers: { apikey: ANON, "Content-Type": "application/json"}, body: JSON.stringify(body)});
-var j = null; try{ j = await r.json();}catch(e){}
-if(!r.ok) throw new Error((j && (j.error_description || j.message)) || ("HTTP " + r.status));
-return j;
-}
-async function doLogin(){
-var email = document.getElementById("li-email").value.trim();
-var pass = document.getElementById("li-pass").value;
-var err = document.getElementById("li-err");
-err.textContent = "";
-if(!email ||!pass){ err.textContent = "メールアドレスとパスワードを入れてください"; return;}
-var btn = document.getElementById("li-btn"); btn.disabled = true; btn.textContent = "ログイン中…";
-try{
-var j = await authPost("/auth/v1/token?grant_type=password", { email: email, password: pass});
-saveSession({ access_token: j.access_token, refresh_token: j.refresh_token});
-token = j.access_token;
-showMain();
-await load();
-}catch(e){ err.textContent = "ログインできませんでした: " + e.message;}
-btn.disabled = false; btn.textContent = "ログイン";
-}
-async function refreshSession(){
-var s = readSession();
-if(!s ||!s.refresh_token) return false;
-try{
-var j = await authPost("/auth/v1/token?grant_type=refresh_token", { refresh_token: s.refresh_token});
-saveSession({ access_token: j.access_token, refresh_token: j.refresh_token});
-token = j.access_token;
-return true;
-}catch(e){ return false;}
-}
-document.getElementById("li-btn").addEventListener("click", doLogin);
-document.getElementById("li-pass").addEventListener("keydown", function(e){ if(e.key === "Enter") doLogin();});
-document.getElementById("logoutBtn").addEventListener("click", function(){ clearSession(); showLogin("");});
 
 var REG=[1080,1140,1190,1250,1300,1360,1410,1460,1510,1560,1610,1660,1710,1760,1810,1860,1910,1960,2010,2060,2110];
 var HALF=[940,990,1040,1090,1140,1190,1250,1300,1350,1400,1450,1500,1550,1600,1650,1700,1750,1800,1850,1900,1950];
@@ -229,16 +168,8 @@ async function load(){
 var r = await fetch(SB + "/rest/v1/toshikoshi_reservations?select=*&order=pickup_slot.asc,created_at.asc", {
 headers: { "apikey": ANON, "Authorization": "Bearer " + token}
 });
-if(r.status === 401){
-if(await refreshSession()){
-r = await fetch(SB + "/rest/v1/toshikoshi_reservations?select=*&order=pickup_slot.asc,created_at.asc", {
-headers: { "apikey": ANON, "Authorization": "Bearer " + token}
-});
-}
-if(r.status === 401){ clearSession(); showLogin("ログインの有効期限が切れました。もう一度ログインしてください"); return;}
-}
 if(!r.ok){
-document.getElementById("list").innerHTML = '<div class="card">読み取れませんでした（権限がないアカウントの可能性があります）。管理者・副管理者のアカウントでログインしてください。</div>';
+document.getElementById("list").innerHTML = '<div class="card">読み取れませんでした。通信状態を確認して「更新」を押してください。</div>';
 return;
 }
 rows = await r.json();
@@ -316,18 +247,13 @@ method: "PATCH",
 headers: { "apikey": ANON, "Authorization": "Bearer " + token, "Content-Type": "application/json", "Prefer": "return=minimal"},
 body: JSON.stringify({ status: status})
 });
-if(r.status === 401 && await refreshSession()){ setStatus(id, status); return;}
 await load();
 }
 
 document.getElementById("reloadBtn").addEventListener("click", load);
 
-/* 起動時: 保存済みセッションがあれば名簿を表示、なければログイン画面 */
-(async function(){
-var s = readSession();
-if(s){ token = s.access_token; showMain(); await load();}
-else showLogin("");
-})();
+/* 起動時: そのまま名簿を表示（ログインなし） */
+load();
 </script>
 </body>
 </html>
