@@ -177,6 +177,13 @@ function parseNumField(raw) {
   if (!Number.isFinite(n) || n < 0) return "invalid";
   return n;
 }
+// 仕入れ明細専用：欠品・取消のマイナス伝票（数量・金額がマイナス）も受け付ける
+function parseSignedNumField(raw) {
+  if (raw === "" || raw === null || raw === undefined) return null;
+  const n = parseFloat(raw);
+  if (!Number.isFinite(n)) return "invalid";
+  return n;
+}
 const sortedItems = () => [...items].sort((a, b) => {
   const ca = CAT_ORDER.indexOf(a.category), cb = CAT_ORDER.indexOf(b.category);
   if (ca !== cb) return ca - cb;
@@ -1469,9 +1476,9 @@ function addPurRow(data) {
   row.innerHTML = `
     <input class="pr-name" type="text" placeholder="品名" value="${esc(d.name ?? "")}">
     <div class="pur-row-nums">
-      <input class="pr-qty" type="number" inputmode="decimal" step="any" min="0" placeholder="数量" value="${d.qty ?? ""}">
-      <input class="pr-price" type="number" inputmode="decimal" step="any" min="0" placeholder="単価" value="${d.unit_price ?? ""}">
-      <input class="pr-amount" type="number" inputmode="numeric" step="1" min="0" placeholder="金額" value="${d.amount ?? ""}">
+      <input class="pr-qty" type="number" inputmode="decimal" step="any" placeholder="数量" value="${d.qty ?? ""}">
+      <input class="pr-price" type="number" inputmode="decimal" step="any" placeholder="単価" value="${d.unit_price ?? ""}">
+      <input class="pr-amount" type="number" inputmode="numeric" step="1" placeholder="金額" value="${d.amount ?? ""}">
       <button class="pr-del" type="button" title="この行を消す">×</button>
     </div>
     <div class="pr-match">${matched ? `既存の品目「${esc(matched.name)}」と一致しています` : ""}</div>
@@ -1693,17 +1700,17 @@ async function submitPurchaseInner() {
   if (!date) { toastError("日付を入れてください"); return; }
   const supplier = $("pur-supplier").value.trim();
   const totalRaw = $("pur-total").value;
-  if (parseNumField(totalRaw) === "invalid") {
-    toastError("合計金額は0以上の数値で入れてください"); return;
+  if (parseSignedNumField(totalRaw) === "invalid") {
+    toastError("合計金額は数値で入れてください"); return;
   }
   const lines = [];
   let invalidLine = null;
   document.querySelectorAll("#pur-items .pur-row").forEach((row) => {
     const name = row.querySelector(".pr-name").value.trim();
     if (!name) return;
-    const q = parseNumField(row.querySelector(".pr-qty").value);
-    const pr = parseNumField(row.querySelector(".pr-price").value);
-    const am = parseNumField(row.querySelector(".pr-amount").value);
+    const q = parseSignedNumField(row.querySelector(".pr-qty").value);
+    const pr = parseSignedNumField(row.querySelector(".pr-price").value);
+    const am = parseSignedNumField(row.querySelector(".pr-amount").value);
     if (q === "invalid" || pr === "invalid" || am === "invalid") {
       invalidLine = name;
       return;
@@ -1722,7 +1729,7 @@ async function submitPurchaseInner() {
     });
   });
   if (invalidLine) {
-    toastError(`「${invalidLine}」の数量・単価・金額は0以上の数値で入れてください`);
+    toastError(`「${invalidLine}」の数量・単価・金額は数値で入れてください`);
     return;
   }
   const total = totalRaw === ""
@@ -1798,13 +1805,14 @@ async function submitPurchaseInner() {
         if (pErr) toastError("単価の反映に失敗しました：" + pErr.message);
       }
     }
-    // 在庫への自動加算（「在庫に足す」ONで品目に紐づき、数量がある行だけ）
+    // 在庫への自動加算（「在庫に足す」ONで品目に紐づき、数量がある行だけ。
+    // マイナス伝票の行は数量がマイナスなので、在庫から引く動きになる）
     const stockNote = supplier ? `仕入れ（${supplier}）` : "仕入れ";
     for (const l of lines) {
-      if (!l.addStock || !l.item_id || l.qty === null || !(l.qty > 0)) continue;
+      if (!l.addStock || !l.item_id || l.qty === null || l.qty === 0) continue;
       const item = items.find((it) => it.id === l.item_id);
       if (!item) continue;
-      const after = await applyStockDelta(item, "in", l.qty, stockNote);
+      const after = await applyStockDelta(item, l.qty > 0 ? "in" : "out", l.qty, stockNote);
       if (after === null) continue;
       addedCount++;
       if (l._piId) {
@@ -1818,7 +1826,8 @@ async function submitPurchaseInner() {
   }
   // リスト連動：この仕入れで入った品目を、仕入れ日付の発注・買い出しリストで完了にする
   // （失敗しても登録は成功扱い。状態の再取得と再描画は末尾の loadAll に乗る）
-  const linkedNames = await completeLinkedListItems(date, lines);
+  // マイナス伝票の行は「届いていない」行なので、リストの完了には使わない
+  const linkedNames = await completeLinkedListItems(date, lines.filter((l) => l.qty === null || l.qty > 0));
   toast(addedCount ? `仕入れを登録しました（${addedCount}件を在庫に加算しました）` : "仕入れを登録しました");
   if (linkedNames.length) {
     const label = linkedNames.length <= 3
@@ -1849,7 +1858,7 @@ async function deletePurchaseInner(p) {
   // 先に在庫の差し戻しを全て済ませてから、最後に purchases を消す。
   // 差し戻しが1件でも失敗したら purchases は消さずに中断する（再試行できる）。
   for (const l of lines) {
-    if (!l.stock_added || !l.item_id || l.qty === null || l.qty === undefined || !(num(l.qty) > 0)) continue;
+    if (!l.stock_added || !l.item_id || l.qty === null || l.qty === undefined || num(l.qty) === 0) continue;
     // claim方式：先に stock_added を false へ更新できた行だけを差し戻しの対象にする。
     // 更新が0行なら、他の画面・処理で既に差し戻し済みなので何もしない
     // （二重に在庫を引かないための保護）。
@@ -1877,8 +1886,8 @@ async function deletePurchaseInner(p) {
       }
       item = row;
     }
-    if (num(item.stock_qty) > 0) {
-      const after = await applyStockDelta(item, "out", -num(l.qty), "仕入れ削除");
+    if (num(item.stock_qty) > 0 || num(l.qty) < 0) {
+      const after = await applyStockDelta(item, num(l.qty) > 0 ? "out" : "in", -num(l.qty), "仕入れ削除");
       if (after === null) {
         await releaseClaim();
         toastError("在庫の差し戻しに失敗したため、削除を中断しました");
