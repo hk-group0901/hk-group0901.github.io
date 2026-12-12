@@ -58,10 +58,11 @@ footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; pa
 <p class="shop">辛麺屋 物語 中町本店｜都城市中町5-15 第二中元ビル1F</p>
 </header>
 
+<div style="background:#fff3cd;border:2px solid #e0a800;border-radius:12px;padding:12px 14px;margin:14px 16px 0;font-size:14px;line-height:1.7;color:#5c4400;"><b>【お詫びと訂正】</b>12月12日の公式LINE配信では「12月30日受け取り」とご案内しましたが、正しくは<b>12月31日（木）11:00〜17:00</b>のお受け取りです。ご迷惑をおかけし申し訳ございません。</div>
 <div class="hero">
 <h2>大晦日は、おうちで<span class="red">辛麺</span>。</h2>
 <div><span class="tip">おすすめ：スープを鍋にして、締めにこんにゃく麺</span></div>
-<p>お持ち帰りの形は<b>「麺別」のみ</b>です。麺とスープが別々に入っているので、家で湯がいて作ってください。価格はお店の現在の価格と同じです。<br>お受け取りは <b>12月30日（水）11:00〜17:00</b>、お支払いは受け取り時に店頭で、現金・PayPay・クレジットカードが使えます。</p>
+<p>お持ち帰りの形は<b>「麺別」のみ</b>です。麺とスープが別々に入っているので、家で湯がいて作ってください。価格はお店の現在の価格と同じです。<br>お受け取りは <b>12月31日（木）11:00〜17:00</b>、お支払いは受け取り時に店頭で、現金・PayPay・クレジットカードが使えます。</p>
 </div>
 
 <div class="wrap">
@@ -108,7 +109,7 @@ footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; pa
 <input type="text" id="fName" placeholder="例：物語 太郎">
 <div class="lb">電話番号</div>
 <input type="tel" id="fTel" placeholder="例：090-0000-0000">
-<div class="lb">受け取り時間（12月30日）</div>
+<div class="lb">受け取り時間（12月31日）</div>
 <select id="slot"></select>
 <div class="lb">備考（任意）</div>
 <input type="text" id="fMemo" placeholder="ご要望があればどうぞ">
@@ -124,7 +125,7 @@ footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; pa
 <footer>
 辛麺屋 物語 中町本店<br>
 都城市中町5-15 第二中元ビル1F｜TEL 0986-36-5549<br>
-予約締切：12月28日（月）｜お受け取り：12月30日（水）11:00〜17:00のみ<br>
+予約締切：12月28日（月）｜お受け取り：12月31日（木）11:00〜17:00のみ<br>
 価格は税込表示です。
 </footer>
 
@@ -206,7 +207,7 @@ spiceEl.addEventListener("change", function(){ st.spice = parseInt(spiceEl.value
 var slotEl = document.getElementById("slot");
 SLOTS.forEach(function(s){
   var o = document.createElement("option");
-  o.value = s; o.textContent = "12月30日 " + s;
+  o.value = s; o.textContent = "12月31日 " + s;
   slotEl.appendChild(o);
 });
 
@@ -244,7 +245,7 @@ document.getElementById("submitBtn").addEventListener("click", function(){
   lines.push("　麺：" + NOODLES[st.noodle] + "／ニンニク：" + GARLICS[st.garlic].n + "／麺の量：" + SIZES[st.size].n + "／具材・スープ：" + SOUPS[st.soup].n);
   lines.push("　トッピング：" + (topsList.length ? topsList.join("、") : "なし"));
   lines.push("・商品 " + yen(goods) + "／容器代 " + yen(cont) + "／合計 " + yen(goods + cont));
-  lines.push("・お受け取り：12月30日 " + slotEl.value + "（麺別）");
+  lines.push("・お受け取り：12月31日 " + slotEl.value + "（麺別）");
   lines.push("・お名前：" + name);
   lines.push("・電話：" + tel);
   if(memo) lines.push("・備考：" + memo);
