@@ -55,7 +55,7 @@ button.small{ padding:7px 12px; font-size:13px;}
 <body>
 <div class="wrap">
 <h1>年越し<span class="gold">辛麺</span> 予約名簿</h1>
-<p class="shop">辛麺屋 物語 中町本店｜お受け取り：12月30日（水）11:00〜17:00</p>
+<p class="shop">辛麺屋 物語 中町本店｜お受け取り：12月31日（木）11:00〜17:00</p>
 
 <div id="main">
 <div class="bar2">
@@ -69,7 +69,7 @@ button.small{ padding:7px 12px; font-size:13px;}
 <h3>店側受付の予約を追加</h3>
 <div class="frow"><label>お名前 *</label><input type="text" id="f-name" placeholder="例：山田 花子"></div>
 <div class="frow"><label>電話番号</label><input type="tel" id="f-tel" placeholder="例：090-0000-0000"></div>
-<div class="frow"><label>受け取り時間（12/30）</label><select id="f-slot"></select></div>
+<div class="frow"><label>受け取り時間（12/31）</label><select id="f-slot"></select></div>
 <div class="frow"><label>味</label><select id="f-flavor"><option>辛麺</option><option>トマト辛麺</option><option>みそ辛麺</option></select></div>
 <div class="frow"><label>辛さ</label><select id="f-spice"></select></div>
 <div class="frow"><label>麺の種類</label><select id="f-noodle"><option>こんにゃく麺</option><option>中華冷麺</option><option>うどん麺</option><option>ご飯</option></select></div>
@@ -198,7 +198,7 @@ var inSlot = rows.filter(function(x){ return x.pickup_slot === slot;});
 var act = inSlot.filter(isActive);
 var head = document.createElement("div");
 head.className = "slothead";
-head.innerHTML = '<span class="t">12月30日 ' + esc(slot) + '</span><span class="s">' + act.length + '件・' + act.reduce(function(s,x){ return s+x.qty;},0) + '個・' + yen(act.reduce(function(s,x){ return s+x.total;},0)) + '</span>';
+head.innerHTML = '<span class="t">12月31日 ' + esc(slot) + '</span><span class="s">' + act.length + '件・' + act.reduce(function(s,x){ return s+x.qty;},0) + '個・' + yen(act.reduce(function(s,x){ return s+x.total;},0)) + '</span>';
 list.appendChild(head);
 inSlot.forEach(function(x){ list.appendChild(resCard(x));});
 });
