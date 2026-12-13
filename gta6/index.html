@@ -116,9 +116,9 @@
   }
   nav button{
     flex:1; background:none; border:0; color:var(--muted); cursor:pointer;
-    padding:10px 0 8px; font-size:11.5px; font-weight:700; position:relative;
+    padding:10px 0 8px; font-size:10.5px; font-weight:700; position:relative;
   }
-  nav button .ico{display:block; font-size:19px; line-height:1.2;}
+  nav button .ico{display:block; font-size:17px; line-height:1.2;}
   nav button.active{color:#fff;}
   nav button.active::before{
     content:""; position:absolute; top:0; left:22%; right:22%; height:3px;
@@ -138,7 +138,7 @@
 <header>
   <img src="icon-192.png" alt="レオニダ攻略VI アイコン">
   <h1>レオニダ攻略VI</h1>
-  <p>攻略・金策・武器・裏技メモ ／ ネタバレなし ／ 更新通知つき</p>
+  <p>攻略・金策・武器・車・裏技メモ ／ ネタバレなし ／ 更新通知つき</p>
 </header>
 
 <div id="update-banner" role="alert">
@@ -601,6 +601,196 @@
     </div>
   </section>
 
+
+  <!-- ===== 車 ===== -->
+  <section class="tab" id="tab-cars">
+    <h2 class="section-title">車ガイド</h2>
+    <p class="lead">車は買えず、盗んで「登録」して自分のものにするのが基本と複数ガイドが報告しています。盗む前に十字キー上長押しのWAiNKスキャンで、鍵・警報・トラッカーの有無、売却額、登録料を確認するのが定番です。金額はガイド報告の目安で、傷があると売値が下がると言われています。</p>
+
+    <div class="card">
+      <span class="tag amber">まず仕様</span>
+      <h3>トラッカーの3段階と解除タイミング</h3>
+      <ul>
+        <li><b>トラッカーなし</b>：チャプター2でMoses（Port GellhornのWatkins Auto Parts）と出会った後、登録・売却が可能。最初の1台の登録は無料と報告されています</li>
+        <li><b>標準トラッカー</b>：チャプター3序盤（Welcome to Vice Cityクリア後）から、Pay 'n' Sprayで解除して登録・売却できると報告</li>
+        <li><b>高性能（Advanced）トラッカー</b>：高級車の多くに付くタイプ。解除はチャプター4、RandyのMamba GT納車ジョブ後という報告が有力です（チャプター3後半とするガイドもあり、時期は割れています）</li>
+        <li>解除条件を満たすまでは登録も売却もできません。Mosesはトラッカー付きを買い取らないと報告されています</li>
+        <li>キーレスの新車・高級車は鍵開け工具では開かず、チャプター3で手に入るキークローナーが必要と報告。旧車・一般車は鍵開け工具（チャプター2で入手）なら警報なしで開けられます</li>
+        <li>高性能トラッカー付きを運転中は、低速・停車時に位置が警察へ送られるという報告があります。高速道路で速度を保つのが安全とされています</li>
+      </ul>
+    </div>
+
+    <h2 class="section-title">トラッカーなし高級車（固定出現）</h2>
+    <p class="lead">名前付きの特別車両（Standout）は固定場所に置かれ、多くは武装した警備付きです。チャプター2からMosesで登録でき、高額車の売却はチャプター3の買い手（Randy等）解放後になるという報告があります。出現時間帯の指定は確認できていません。</p>
+
+    <div class="card" data-check="car-emerus-ruby">
+      <span class="tag purple">最高額クラス</span>
+      <h3>Progen Royal Ruby Emerus</h3>
+      <ul>
+        <li><b>場所</b>：Rialto IslandsのVespucci Island、Neptune Circle沿いの豪邸の入口ガレージ。壁を乗り越えて入り、内側のゲートボタンで出るのが定番と報告</li>
+        <li><b>条件</b>：鍵開け不要・トラッカーなし。屋上と車のそばに警備がいるという報告あり</li>
+        <li><b>売却目安</b>：約$30,000〜$33,000／<b>登録料</b>：約$29,900</li>
+        <li><b>保管</b>：登録すれば自分の車として保管可。フル改造で速度評価9.0級になるという報告もあり、売らずに乗る価値も高い1台です</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card" data-check="car-emerus-purple">
+      <span class="tag purple">最高額クラス</span>
+      <h3>Progen Purple Drank Emerus</h3>
+      <ul>
+        <li><b>場所</b>：Waxman IslandのChatfield Storage &amp; Logistics、水辺の開いた輸送コンテナの中（コンテナ前に停まっていることもあると報告）</li>
+        <li><b>条件</b>：鍵開け不要・トラッカーなし。敷地内に武装した一団がいるという報告あり</li>
+        <li><b>売却目安</b>：約$27,600〜$33,000／<b>登録料</b>：約$29,900</li>
+        <li><b>保管</b>：登録して保管可。Emerusが2台あるので、1台登録・1台売却という分け方もできます</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card" data-check="car-thrax-node">
+      <span class="tag purple">最速クラス</span>
+      <h3>Truffade Andrew Node's Thrax</h3>
+      <ul>
+        <li><b>場所</b>：Starfish Island南部の豪邸ガレージ（Sabal Cir沿い）</li>
+        <li><b>条件</b>：No Flusherのタグを10個スキャンするとガレージが開くという報告。トラッカーなし</li>
+        <li><b>売却目安</b>：約$23,375／<b>登録料</b>：約$70,000と高額</li>
+        <li><b>性能</b>：速度評価9.2〜9.3で最速クラスという報告。登録料が高いので、序盤は売るより後で登録する前提で場所だけ覚えておくのも手です</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card" data-check="car-windsor-bourbon">
+      <span class="tag">高額</span>
+      <h3>Buckingham Bourbon Windsor</h3>
+      <ul>
+        <li><b>場所</b>：StockyardのSound4Sound Studio内、写真スタジオの中（西の両開きドアから入って右、という報告）</li>
+        <li><b>条件</b>：鍵開け不要・トラッカーなし。建物内にSan4Sanの警備がいるという報告あり</li>
+        <li><b>売却目安</b>：約$24,000／<b>登録料</b>：約$9,500</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card" data-check="car-toros-charred">
+      <span class="tag">高額</span>
+      <h3>Pegassi Charred Toros</h3>
+      <ul>
+        <li><b>場所</b>：La Perle北部のSan4Sanの拠点（trap house）の前庭。NW 10th Avenue沿い、Zak's LiquorとLa Perle消防署の近くという報告</li>
+        <li><b>条件</b>：鍵開け不要・トラッカーなし。San4Sanの警備付きと報告</li>
+        <li><b>売却目安</b>：約$20,950〜$23,045／<b>登録料</b>：約$8,950</li>
+        <li><b>注意</b>：ギャング拠点の車は、売ると再出現しないという報告が有力です。乗りたいなら登録を優先してください</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card" data-check="car-gauntlet-devil">
+      <span class="tag">高額</span>
+      <h3>Bravado Devil's Rope Gauntlet</h3>
+      <ul>
+        <li><b>場所</b>：AmbrosiaのHog Stars Garage（Acacia St）の中。南西のハシゴから屋根の天窓経由で入るという報告</li>
+        <li><b>条件</b>：鍵開け不要・トラッカーなし。Final Chapterの面々と犬がいるという報告あり</li>
+        <li><b>売却目安</b>：約$21,890／<b>登録料</b>：約$8,500</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card" data-check="car-kamacho-blackmoth">
+      <span class="tag">中堅</span>
+      <h3>Canis Black Moth Kamacho</h3>
+      <ul>
+        <li><b>場所</b>：Watson Bayのセーフハウス下層ガレージ</li>
+        <li><b>条件</b>：鍵開け不要・トラッカーなし。La Polilla Negraの警備がいるという報告あり</li>
+        <li><b>売却目安</b>：約$15,550〜$17,105／<b>登録料</b>：約$6,700</li>
+        <li><b>保管</b>：オフロード寄りの1台として登録して残す価値あり</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card" data-check="car-sandking-cultivator">
+      <span class="tag">中堅</span>
+      <h3>Vapid Cultivator Sandking</h3>
+      <ul>
+        <li><b>場所</b>：North Mariana Countyの工業用ウィード工場（Industrial Weed Grow）の敷地内</li>
+        <li><b>条件</b>：鍵開け不要・トラッカーなし。警備された敷地という報告あり</li>
+        <li><b>売却目安</b>：約$14,700〜$16,170／<b>登録料</b>：約$6,300</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 入手した</label>
+    </div>
+
+    <div class="card">
+      <span class="tag">その他</span>
+      <h3>その他のトラッカーなし車両（報告例）</h3>
+      <ul>
+        <li><b>Canis Gunrunner Kamacho</b>：Balseroの武器商人の倉庫（Leonida Carrier Warehouse南東ガレージ）。売却約$16,140／登録約$6,700</li>
+        <li><b>Dundreary Cherry Bomb Chino</b>：Little CubaのSaber Shipping Yard内。売却約$13,695／登録約$5,300。Guardia Brothersの警備という報告</li>
+        <li><b>Benefactor Nightlight Schafter</b>：Little Cuba北東のギャング拠点（Casa Guardia奥）。売却約$8,500〜$9,350／登録約$3,650</li>
+        <li><b>Imponte Bloodbath Phoenix</b>：SaltonのSlator Towing Inc。売却約$9,185／登録約$3,550</li>
+        <li>Port Gellhorn近郊の安めの車（Caracara 2種は各約$5,550、Dominator約$2,950等）は、Mosesへの売却周回の足しになります</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <span class="tag amber">周回できるか</span>
+      <h3>再出現のルール（報告が割れている点あり）</h3>
+      <ul>
+        <li>固定場所の特別車両は、売っても壊してもゲーム内1〜2日で同じ場所に戻るという報告が複数あります。セーフハウスで寝ると待ち時間を飛ばせるという報告も</li>
+        <li>ただし<b>ギャング拠点の車を売った場合</b>と、<b>ミッション報酬の車</b>は戻らないという報告が有力です。売る前に「拠点の車かどうか」を確認してください</li>
+        <li>登録した車が元の場所に再出現するかはガイドで意見が割れています</li>
+        <li>売却にはクールダウンがあり、Pay 'n' Sprayは1日3台までという報告があります。追跡中（星が白く点灯）や、店の近くで盗んだ車は売れないという報告も</li>
+      </ul>
+    </div>
+
+    <h2 class="section-title">おすすめ車両・無料の車</h2>
+    <div class="card">
+      <span class="tag">性能</span>
+      <h3>速い車ランキング（WAiNK速度評価・無改造）</h3>
+      <ul>
+        <li><b>Truffade Thrax</b>：速度8.7（特別仕様のAndrew Node's Thraxは9.2〜9.3という報告）。通常型は高性能トラッカー付きが中心</li>
+        <li><b>Progen Emerus</b>：速度8.3／加速8.3／操作性8.4。トラッカーなしの2台が序盤から取れるため、現実的に所有できる最速クラス。フル改造で9.0級という報告</li>
+        <li><b>Pegassi Vitello</b>：速度8.2／加速8.4／操作性8.2。加速はEmerus以上という報告</li>
+        <li><b>Piccia Furia</b>：速度7.8／加速8.2</li>
+        <li><b>Bravado Gauntlet Hellfire</b>：速度7.8／加速7.8／操作性6.4。マッスル最速クラスで、標準トラッカー（キークローナー不要）という報告</li>
+        <li><b>Pfister Comet S2</b>：速度7.7／加速8.0／操作性7.6。スポーツ最速クラス</li>
+      </ul>
+      <p>評価はWAiNKスキャンの5項目（速度・加速・舗装操作性・オフロード・強さ、各10点満点）で、最高速度そのものではない点に注意してください。</p>
+    </div>
+
+    <div class="card" data-check="car-free-first">
+      <span class="tag purple">無料</span>
+      <h3>最初の1台は無料登録を使い切る</h3>
+      <ul>
+        <li>チャプター2でMosesと出会う際、トラッカーなしの車を持ち込むと最初の登録が無料になると報告されています。登録料の高い車（Emerus約$29,900、Coquette '64約$29,150等）を当てると節約額が最大になります</li>
+        <li><b>Invetero Coquette '64</b>：CapriのFontana Motorsports裏、午前10時ごろ以降に出現という報告。警報・トラッカーなしで、無料登録の候補としてよく挙げられています</li>
+        <li><b>'97 Maibatsu Penumbra FF</b>（映画オマージュの緑の車）：Vespucci Islandの施錠ガレージ。鍵開け工具（チャプター2）があれば警報なしで取れるという報告。操作性が良いと評判です</li>
+        <li>チャプター4のCompany Carsでは、Status Auto Importsのショールームから各主人公が1台選んで無料で所有できるという報告があります（Comet S2を選ぶのが定番という声も）</li>
+      </ul>
+      <label class="done"><input type="checkbox"> 無料登録を使った</label>
+    </div>
+
+    <h2 class="section-title">保管・ガレージ・改造</h2>
+    <div class="card">
+      <span class="tag">保管</span>
+      <h3>ガレージと所有台数</h3>
+      <ul>
+        <li>登録には空きスロットが必要です。基本版では購入ガレージ8件＋ストーリーのガレージ4件で16台分、主人公2人の常用車を合わせて最大18台という報告があります</li>
+        <li>購入ガレージはチャプター2のDaily Driver後に不動産アプリで買えます（各1台収容）。安い順にMitchell Auto Center $4,000（Port Gellhorn東）、Persistence Road $7,600、7th Avenue $12,000、Store n' Bolt $16,800、Wyatt Motors $21,600、Vela Rota $24,000、Bonita Court $34,000、Atlantic Court $40,000という報告</li>
+        <li>ストーリーのガレージはPort Gellhorn Station（1台）、Thompson Court（2台）、NE 15th Street（2台）、Pegassi Residences（3台）という報告</li>
+        <li>登録車は死亡・逮捕でも消えず、Scooter Brosアプリで配達・回収（回収は割高）できると報告。未登録の車を路駐して離れると消えることがあるので、欲しい車は早めに登録を</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <span class="tag">改造</span>
+      <h3>Pay 'n' Sprayと改造ショップ</h3>
+      <ul>
+        <li><b>Pay 'n' Spray</b>は全19店（Vice-Dale Countyに10店、Mariana Countyに4店、Kelly/Lummox Countyに各2店、Leonard Countyに1店）という報告。修理と塗り替え（警察に覚えられた車の手配を消す）ができ、チャプター3からは登録・売却も可能になります</li>
+        <li>塗り替えは1回$400程度という報告例があります。警察に見られている間はシャッターが開かないので、視線を切って星の点灯が収まってから入るのがコツです</li>
+        <li><b>改造ショップ</b>は14店で、店ごとに得意ジャンルが違います（レトロ、マッスル、チューナー、ローライダー、オフロード、レーシング等）。登録していない車は改造できないという報告です</li>
+        <li>節約術：登録料の高い車は最初の無料登録に回す／売る車は傷を付けずに運ぶ（傷で売値ダウン）／売却の1日上限とクールダウンを考えて、安い車より高額車を優先して売る</li>
+        <li>高級車の宝庫として、BaysideのStatus Auto ImportsとSouthside北東の六角形ショールーム3棟、Rialto IslandsやStarfish Islandの豪邸の車道が挙げられています。ただし多くはキークローナーとトラッカー解除が前提です。Vice City中心のナイトクラブNINE1NINEの駐車場にも高級車が多いという報告があります</li>
+      </ul>
+    </div>
+  </section>
+
   <!-- ===== 裏技 ===== -->
   <section class="tab" id="tab-tricks">
     <h2 class="section-title">裏技・おすすめ設定</h2>
@@ -677,6 +867,7 @@
   <button type="button" data-tab="guide"><span class="ico">🗺️</span>攻略</button>
   <button type="button" data-tab="money"><span class="ico">💰</span>金策</button>
   <button type="button" data-tab="weapons"><span class="ico">🔫</span>武器</button>
+  <button type="button" data-tab="cars"><span class="ico">🚗</span>車</button>
   <button type="button" data-tab="tricks"><span class="ico">✨</span>裏技</button>
   <button type="button" data-tab="updates"><span class="ico">🔔</span>更新情報<span class="badge" id="updates-badge">!</span></button>
 </nav>

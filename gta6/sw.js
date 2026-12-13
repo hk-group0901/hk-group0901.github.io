@@ -1,6 +1,6 @@
 // レオニダ攻略VI Service Worker
 // アプリシェルのキャッシュ（オフライン表示）と通知クリック処理
-const CACHE_NAME = 'leonida-guide-v2';
+const CACHE_NAME = 'leonida-guide-v3';
 const APP_SHELL = [
   './',
   './index.html',

@@ -1,5 +1,11 @@
 [
   {
+    "version": "1.2.0",
+    "date": "2026-12-13",
+    "title": "車タブを追加（トラッカーなし高級車・おすすめ車両・ガレージ）",
+    "body": "車タブを新設しました。トラッカーなし高級車（Royal Ruby／Purple Drank Emerus、Andrew Node's Thrax、Bourbon Windsor、Charred Toros、Devil's Rope Gauntlet、Black Moth Kamacho、Cultivator Sandking等）の出現場所・条件・売却目安・登録料、再出現と周回の注意、速い車ランキング、無料登録の使い方、ガレージの価格と所有台数、Pay 'n' Spray全19店と改造ショップの仕様、トラッカー3段階の解除タイミングをまとめています。ネタバレはありません。"
+  },
+  {
     "version": "1.1.0",
     "date": "2026-12-13",
     "title": "金策・武器・チャプター別ガイドを大幅追加",
