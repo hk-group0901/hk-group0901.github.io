@@ -24,9 +24,26 @@ jobs:
                       return r.read().decode()
               except urllib.error.HTTPError as e:
                   raise SystemExit(f"SQL failed at {label}: HTTP {e.code} {e.read().decode()[:300]}")
+          # drink_back lives on public.staff (same table/column as Yanagimura's
+          # existing value).
+          out = run_sql("""
+          select column_name from information_schema.columns
+          where table_schema = 'public' and table_name = 'staff'
+            and column_name = 'drink_back';
+          """, "check-staff-drink-back-column")
+          print("staff drink_back column:", out)
+          if "drink_back" not in out:
+              raise SystemExit("public.staff.drink_back column not found")
+          out = run_sql("""
+          update public.staff set drink_back = 6850
+          where id = '691f10e9-4c1e-4517-8f4f-8fb64c5630f3'
+          returning name, drink_back;
+          """, "yanagimura")
+          print("yanagimura:", out)
           out = run_sql("""
           update public.staff set drink_back = 2000
-          where id = '95f6c2a1-4f4b-4332-b628-add46a6df7c7' returning name, drink_back;
+          where id = '95f6c2a1-4f4b-4332-b628-add46a6df7c7'
+          returning name, drink_back;
           """, "shimamoto")
           print("shimamoto:", out)
           out = run_sql("""
@@ -35,5 +52,10 @@ jobs:
           order by name;
           """, "verify")
           print("verify:", out)
+          rows = json.loads(out)
+          got = {r["name"]: r["drink_back"] for r in rows}
+          print("verify parsed:", got)
+          if sorted(got.values()) != [2000, 6850]:
+              raise SystemExit(f"verify mismatch: {got}")
           print("DRINK_BACK_SET_DONE")
           PYEOF
