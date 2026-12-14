@@ -183,7 +183,7 @@
       <h2 id="request-title">来月のシフト希望</h2>
       <p class="hint">
         出たい日の数字をタップして選んでね（もう一度タップで取り消し）。<br>
-        選んだら下の区分ボタンを押して、最後に「まとめて提出する」を押せばOK！
+        選んだら下の区分ボタンを押して、最後に「まとめて提出する」を押せばOK！<br>開始・終了が標準と違う人は「時間を手動で指定する」にチェックして時刻を選んでね（選んだ日ぜんぶに同じ時刻で出ます）。
       </p>
       <div class="cal-head">
         <button class="btn-nav" id="req-prev" aria-label="前の月">‹</button>
@@ -197,6 +197,12 @@
         <button class="btn-band" data-band="lunch">ランチ<small>11:00–15:00</small></button>
         <button class="btn-band" data-band="dinner">ディナー<small>18:00–22:00</small></button>
         <button class="btn-band" data-band="late">深夜<small>22:00–27:00</small></button>
+      </div>
+      <label class="req-manual-label"><input type="checkbox" id="req-manual"> 時間を手動で指定する（18:30出勤・21:30出勤など）</label>
+      <div id="req-manual-row" class="req-manual-row" style="display:none">
+        <select id="req-st-h" class="adm-tsel" aria-label="開始・時"></select>:<select id="req-st-m" class="adm-tsel" aria-label="開始・分"></select>
+        <span>〜</span>
+        <select id="req-en-h" class="adm-tsel" aria-label="終了・時"></select>:<select id="req-en-m" class="adm-tsel" aria-label="終了・分"></select>
       </div>
       <p class="hint" id="selected-count">日付が選ばれていません</p>
       <button class="btn-primary" id="btn-submit-requests">まとめて提出する</button>

@@ -667,3 +667,9 @@ body.admin-dark .logout-row button { color: #9C8692; }
   #print-sheet-root table.shift-matrix td.cell { font-weight: 700; }
   #print-sheet-root .sheet-foot { margin-top: 10px; font-size: 8pt; color: #555; }
 }
+
+/* 希望提出：手動時刻指定 */
+.req-manual-label { display: flex; align-items: center; gap: 8px; margin: 12px 0 6px; font-weight: 700; font-size: .95rem; }
+.req-manual-label input { width: 20px; height: 20px; }
+.req-manual-row { align-items: center; gap: 6px; margin: 6px 0 10px; font-size: 1.05rem; font-weight: 700; }
+.req-manual-row select { font-size: 16px; padding: 8px 4px; }

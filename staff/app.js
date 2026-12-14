@@ -1640,7 +1640,7 @@ updateSelectedCount();
 
 $("my-requests").innerHTML = myReqs.length
 ? myReqs.sort((a, b) => (a.date < b.date? -1: 1))
-.map((r) => `${r.date.slice(5).replace("-", "/")}（${DOW[new Date(r.date).getDay()]}）${BAND[r.band].label} ${BAND[r.band].time}　${r.status === "rejected"? "": r.status === "approved"? "": ""}`)
+.map((r) => `${r.date.slice(5).replace("-", "/")}（${DOW[new Date(r.date).getDay()]}）${BAND[r.band].label} ${r.start_time && r.end_time? r.start_time.slice(0, 5) + "–" + r.end_time.slice(0, 5): BAND[r.band].time}`)
 .map(esc).join("<br>")
 : "まだ提出がありません";
 // 内部関数：カレンダーだけ再描画（選択状態の反映）
@@ -1655,6 +1655,7 @@ $("selected-count").textContent = n
 document.querySelectorAll(".btn-band").forEach((b) =>
 b.addEventListener("click", () => {
 reqState.band = b.dataset.band;
+setReqTimeSel(BAND[reqState.band].start, BAND[reqState.band].end);
 document.querySelectorAll(".btn-band").forEach((x) =>
 x.className = "btn-band" + (x.dataset.band === reqState.band? " on-" + reqState.band: ""));
 }));
@@ -1665,18 +1666,43 @@ const d = new Date(state.y, state.m + delta, 1);
 state.y = d.getFullYear(); state.m = d.getMonth();
 if (state.selected) state.selected.clear();
 }
+// 手動時刻指定（18:30出勤・21:30出勤など、区分の標準時間と違う人用）。
+// チェックを入れると開始・終了を選べて、選んだ全日に同じ時刻で提出する。
+// 区分ボタンを押すとその区分の標準時間が初期値に入る。区分未選択でも
+// 開始時刻から区分を自動判定する（〜15:59 ランチ／16:00〜20:59 ディナー／21:00〜 深夜）。
+function fillReqTimeOpts() {
+const hOpts = (sel) => { let o = ""; for (let h = 10; h <= 27; h++) o += `<option value="${pad(h)}"${pad(h) === sel? " selected": ""}>${h}</option>`; return o; };
+const mOpts = (sel) => ["00", "15", "30", "45"].map((x) => `<option value="${x}"${x === sel? " selected": ""}>${x}</option>`).join("");
+$("req-st-h").innerHTML = hOpts("18"); $("req-st-m").innerHTML = mOpts("30");
+$("req-en-h").innerHTML = hOpts("21"); $("req-en-m").innerHTML = mOpts("00");
+}
+function setReqTimeSel(st, en) {
+if (!$("req-st-h").options.length) fillReqTimeOpts();
+$("req-st-h").value = st.slice(0, 2); $("req-st-m").value = st.slice(3, 5);
+$("req-en-h").value = en.slice(0, 2); $("req-en-m").value = en.slice(3, 5);
+}
+fillReqTimeOpts();
+$("req-manual").addEventListener("change", () => {
+$("req-manual-row").style.display = $("req-manual").checked? "flex": "none";
+});
+const reqBandFromStart = (st) => { const h = Number(st.slice(0, 2)); return h < 16? "lunch": h < 21? "dinner": "late"; };
 $("btn-submit-requests").addEventListener("click", async () => {
 const submitBtn = $("btn-submit-requests");
 if (submitBtn.disabled) return; // 送信中の連打対策
 if (!reqState.selected.size) { toast("まず日付をタップして選んでね"); return;}
-if (!reqState.band) { toast("区分（ランチ／ディナー／深夜）を選んでね"); return;}
+const manual = $("req-manual").checked;
+const mStart = manual? $("req-st-h").value + ":" + $("req-st-m").value: null;
+const mEnd = manual? $("req-en-h").value + ":" + $("req-en-m").value: null;
+if (manual && mEnd <= mStart) { toast("終了時刻は開始時刻より後にしてね"); return;}
+const band = reqState.band || (manual? reqBandFromStart(mStart): null);
+if (!band) { toast("区分（ランチ／ディナー／深夜）を選んでね"); return;}
 submitBtn.disabled = true;
 try {
 const existing = await DB.myRequests(ME.id, reqState.y, reqState.m);
 const dup = new Set(existing.map((r) => r.date + "|" + r.band));
 const rows = [...reqState.selected]
-.filter((ds) =>!dup.has(ds + "|" + reqState.band))
-.map((ds) => ({ id: uid(), staff_id: ME.id, date: ds, band: reqState.band, status: "pending", created_at: new Date().toISOString()}));
+.filter((ds) =>!dup.has(ds + "|" + band))
+.map((ds) => ({ id: uid(), staff_id: ME.id, date: ds, band, ...(manual? { start_time: mStart, end_time: mEnd }: {}), status: "pending", created_at: new Date().toISOString()}));
 if (!rows.length) { toast("選んだ日はもう提出ずみでした"); return;}
 const err1 = await DB.addRequests(rows);
 if (err1) { toast("保存できませんでした。もう一度試してね"); return;}
@@ -1703,7 +1729,7 @@ const nd = new Date(reqState.y, reqState.m, day);
 if (nd.getMonth()!== reqState.m) return;
 // 火曜（定休日）も例外営業があり得るため、前月コピーでも除外しない
 const ds = fmtDate(nd);
-if (!dup.has(ds + "|" + r.band)) rows.push({ id: uid(), staff_id: ME.id, date: ds, band: r.band, status: "pending", created_at: new Date().toISOString()});
+if (!dup.has(ds + "|" + r.band)) rows.push({ id: uid(), staff_id: ME.id, date: ds, band: r.band, ...(r.start_time && r.end_time? { start_time: r.start_time, end_time: r.end_time }: {}), status: "pending", created_at: new Date().toISOString()});
 });
 if (!rows.length) { toast("コピーできる希望がありませんでした"); return;}
 const err2 = await DB.addRequests(rows);
@@ -2169,7 +2195,7 @@ if (!shifts.length) {
 const reqs = (await DB.myRequests(staff.id, y, m)).filter((r) => r.status!== "rejected");
 if (reqs.length) {
 provisional = true;
-shifts = reqs.map((r) => ({ staff_id: staff.id, date: r.date, band: r.band, start_time: BAND[r.band].start, end_time: BAND[r.band].end }));
+shifts = reqs.map((r) => ({ staff_id: staff.id, date: r.date, band: r.band, start_time: r.start_time || BAND[r.band].start, end_time: r.end_time || BAND[r.band].end }));
 }
 }
 let workMin = 0, nightMin = 0, otMin = 0;
@@ -2195,7 +2221,7 @@ let prevShifts = (await DB.listShifts(prevDt.getFullYear(), prevDt.getMonth()))
 if (!prevShifts.length) {
 const prevReqs = (await DB.myRequests(staff.id, prevDt.getFullYear(), prevDt.getMonth()))
 .filter((r) => r.status!== "rejected" && r.date >= extFromE && r.date < monthStartE);
-prevShifts = prevReqs.map((r) => ({ staff_id: staff.id, date: r.date, band: r.band, start_time: BAND[r.band].start, end_time: BAND[r.band].end }));
+prevShifts = prevReqs.map((r) => ({ staff_id: staff.id, date: r.date, band: r.band, start_time: r.start_time || BAND[r.band].start, end_time: r.end_time || BAND[r.band].end }));
 }
 // 週の帰属は本計算と同じく暦日基準：シフトの時間を0時（1440分）で割り、
 // 0時前の分はその暦日、0時後の分は翌暦日の週に数える。日次OTは従来
@@ -2847,7 +2873,7 @@ const haveBands = new Set(mine.map((x) => x.band));
 let chips = mine.map((x) =>
 `<span class="g-chip ${x.band}">${BAND_SHORT[x.band]} ${(x.start_time || BAND[x.band].start).slice(0, 5)}–${(x.end_time || BAND[x.band].end).slice(0, 5)}</span>`).join("");
 chips += (reqMap.get(s.id + "|" + ds) || []).filter((r) =>!haveBands.has(r.band))
-.map((r) => `<span class="g-chip req ${r.band}">希望 ${BAND_SHORT[r.band]}</span>`).join("");
+.map((r) => `<span class="g-chip req ${r.band}">希望 ${BAND_SHORT[r.band]}${r.start_time && r.end_time? " " + r.start_time.slice(0, 5) + "–" + r.end_time.slice(0, 5): ""}</span>`).join("");
 const sel = admCell && admCell.staffId === s.id && admCell.date === ds? " sel": "";
 tds += `<td class="g-cell${sel}${ds === todayDs? " today": ""}" data-staff="${s.id}" data-date="${ds}">${chips}</td>`;
 }
@@ -2878,7 +2904,7 @@ const reqTodo = (reqMap.get(s.id + "|" + ds) || []).filter((r) =>!haveBands.has(
 let html = `<div class="adm-cell-head"><b>${esc(s.name)}</b>　${d.getMonth() + 1}月${d.getDate()}日（${DOW[d.getDay()]}）</div>`;
 if (reqTodo.length) {
 html += `<div class="adm-cell-sec">この日の希望（タップで確定）</div><div class="adm-pat-row">` +
-reqTodo.map((r) => `<button type="button" class="btn-mini accent" data-confirm-req="${r.band}">${BAND[r.band].label}の希望を確定にする</button>`).join("") + `</div>`;
+reqTodo.map((r) => `<button type="button" class="btn-mini accent" data-confirm-req="${r.band}" data-req-st="${r.start_time || ""}" data-req-en="${r.end_time || ""}">${BAND[r.band].label}${r.start_time && r.end_time? " " + r.start_time.slice(0, 5) + "–" + r.end_time.slice(0, 5): ""}の希望を確定にする</button>`).join("") + `</div>`;
 }
 if (mine.length) {
 html += `<div class="adm-cell-sec">確定シフト</div>` + mine.map((x) =>
@@ -2907,7 +2933,7 @@ html += `<button type="button" class="btn-primary" id="btn-adm-cell-notify" styl
 box.innerHTML = html;
 box.querySelectorAll("[data-confirm-req]").forEach((b) =>
 b.addEventListener("click", async () => {
-const e = await DB.saveShift({ staff_id: s.id, date: ds, band: b.dataset.confirmReq, start_time: null, end_time: null});
+const e = await DB.saveShift({ staff_id: s.id, date: ds, band: b.dataset.confirmReq, start_time: b.dataset.reqSt || null, end_time: b.dataset.reqEn || null});
 if (e) { toast("保存できませんでした。もう一度試してね"); return; }
 toast(`${s.name}さんの${BAND[b.dataset.confirmReq].label}を確定しました`);
 renderAdminEditor(); renderAdminDay();
@@ -2979,7 +3005,7 @@ const have = new Set(shifts.map((s) => s.staff_id + "|" + s.date + "|" + s.band)
 const todo = reqs.filter((r) =>!have.has(r.staff_id + "|" + r.date + "|" + r.band));
 let failCount = 0;
 for (const r of todo) {
-const e = await DB.saveShift({ staff_id: r.staff_id, date: r.date, band: r.band, start_time: null, end_time: null});
+const e = await DB.saveShift({ staff_id: r.staff_id, date: r.date, band: r.band, start_time: r.start_time || null, end_time: r.end_time || null});
 if (e) failCount++;
 }
 if (failCount) toast(`${todo.length - failCount}件は反映しましたが、${failCount}件は保存できませんでした`);
