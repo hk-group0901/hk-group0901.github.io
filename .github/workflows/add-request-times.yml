@@ -1,0 +1,44 @@
+name: Add shift request times
+on:
+  workflow_dispatch:
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add start_time/end_time to shift_requests
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, json, urllib.request, urllib.error
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          REF = "wdbkdwhtocbdaufxufqs"
+          def run_sql(sql, label):
+              req = urllib.request.Request(
+                  f"https://api.supabase.com/v1/projects/{REF}/database/query",
+                  data=json.dumps({"query": sql}).encode(),
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+                  method="POST")
+              try:
+                  with urllib.request.urlopen(req, timeout=120) as r:
+                      return r.read().decode()
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError(f"SQL failed at {label}: HTTP {e.code} {e.read().decode()[:300]}")
+          # 手動時刻指定（18:30出勤・21:30出勤など）用に希望へ開始・終了時刻を持たせる。
+          # 既存行は null のまま＝区分の標準時間として扱うので後方互換。
+          out = run_sql("""
+          alter table public.shift_requests
+            add column if not exists start_time text,
+            add column if not exists end_time text;
+          select column_name, data_type, is_nullable
+          from information_schema.columns
+          where table_schema = 'public' and table_name = 'shift_requests'
+            and column_name in ('start_time', 'end_time')
+          order by column_name;
+          """, "add columns")
+          print("columns:", out)
+          cols = {r["column_name"] for r in json.loads(out)}
+          if cols != {"start_time", "end_time"}:
+              raise RuntimeError(f"verify mismatch: {cols}")
+          print("REQUEST_TIMES_MIGRATION_DONE")
+          PYEOF
