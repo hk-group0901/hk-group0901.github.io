@@ -25,7 +25,7 @@ jobs:
               except urllib.error.HTTPError as e:
                   raise SystemExit(f"SQL failed at {label}: HTTP {e.code} {e.read().decode()[:300]}")
           out = run_sql("""
-          update public.staff set drink_back = 4000
+          update public.staff set drink_back = 2000
           where id = '95f6c2a1-4f4b-4332-b628-add46a6df7c7' returning name, drink_back;
           """, "shimamoto")
           print("shimamoto:", out)
