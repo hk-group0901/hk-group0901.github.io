@@ -1017,8 +1017,18 @@ const actualRows = payrolls.filter((x) =>!x.est);
 const tGross = actualRows.reduce((a, x) => a + x.p.gross, 0);
 const tDed = actualRows.reduce((a, x) => a + x.p.dedTotal, 0);
 const tNet = actualRows.reduce((a, x) => a + x.p.net, 0);
-const tKara = actualRows.filter((x) => shopGroup(x.staff.shop_name || x.staff.shop) === "kara").reduce((a, x) => a + x.p.gross, 0);
-const tBar = actualRows.filter((x) => shopGroup(x.staff.shop_name || x.staff.shop) === "bar").reduce((a, x) => a + x.p.gross, 0);
+// 店別集計は項目別：辛麺屋出勤手当（所定時間外賃金 crossPay）だけ辛麺屋側、
+// それ以外（固定給・時給分等）は所属店側。柳村・島本は基本BAR勤務のため、
+// cross_allowance 対象者は固定給部分をBAR側に計上する（2026-12-14 神坂さん指示）。
+const shopSplit = (x) => {
+const cross = x.p.crossPay || 0;
+if (x.staff.cross_allowance) return { kara: cross, bar: x.p.gross - cross };
+return shopGroup(x.staff.shop_name || x.staff.shop) === "bar"
+? { kara: cross, bar: x.p.gross - cross }
+: { kara: x.p.gross, bar: 0 };
+};
+const tKara = actualRows.reduce((a, x) => a + shopSplit(x).kara, 0);
+const tBar = actualRows.reduce((a, x) => a + shopSplit(x).bar, 0);
 const estList = payrolls.filter((x) => x.est);
 const scope = estList.length? "（実績分）": "（全員）";
 const estRow = estList.length?
