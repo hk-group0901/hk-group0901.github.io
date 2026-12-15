@@ -436,62 +436,62 @@ return out;
 function payDateOf(y, m) {
 return m === 11? [y + 1, 0]: [y, m + 1];
 }
-// 所得税の計算（国税庁「電算機計算の特例」・月額・甲欄に準拠）
-// 社会保険料等を控除した月額を年額換算し、給与所得控除・基礎控除・
-// 扶養控除を差し引いて税率を適用、12で割って復興特別所得税を加算する。
-// 課税所得が0以下なら所得税は0（＝かからない金額では引かない）。
-// ★給料ソフトの月額表とは数百円ずれる場合があります。あくまで概算で、年末調整で精算される前提です。
-// 給与所得控除・基礎控除は支給日ベースで切り替える（payYear/payMonth は支給日の年・月＝0始まり）。
-// 出典：国税庁「令和8年分 源泉徴収税額表」「令和9年分 源泉徴収税額表」および
-// 電算機計算の特例の月額換算（給与所得控除・基礎控除の改正分を反映）。
-//   支給2025年12月まで（令和7年分）：給与所得控除 最低550,000円／基礎控除 480,000円
-//   支給2026年1月〜12月（令和8年分）：給与所得控除 最低650,000円／基礎控除 580,000円
-//   支給2027年1月以降（令和9年分）：給与所得控除 最低690,000円／基礎控除 620,000円
-//     ※令和9年分の第1帯（最低控除が適用される年額）の上限は 2,033,333円。
-//       第2帯の式（A×0.3＋80,000）が 690,000円と一致する点がこの金額で、
-//       1,900,000円のままでは年額が増えた瞬間に控除額が減る不連続が生じる。
+// 所得税の計算（国税庁「月額表の甲欄を適用する給与等に対する税額の
+// 電算機計算の特例」・財務省告示の月額換算表そのまま）
+// その月の社会保険料等控除後の給与等の金額Aから、給与所得控除（第1表）・
+// 扶養控除等（第2表：31,667円×人数）・基礎控除（第3表）を引いた
+// 課税給与所得金額Bに、第4表の税率（復興特別所得税込み：5.105%等）を
+// 適用し、10円未満を四捨五入する。課税所得が0以下なら所得税は0。
+// 出典：国税庁「令和8年分 源泉徴収税額表」電算機計算の特例
+//   https://www.nta.go.jp/publication/pamph/gensen/zeigakuhyo2026/data/denshi_01.pdf
+//   令和8年分（支給2026年1月〜12月）：給与所得控除 最低54,167円/月
+//     （A≦158,333円）、基礎控除 48,334円/月
+//   令和9年分（支給2027年1月以降）：給与所得控除 最低57,500円/月
+//     （A≦169,444円）、基礎控除 51,667円/月
+//   令和7年分まで（支給2025年12月まで）：給与所得控除 最低45,834円/月
+//     （A≦135,416円、40%帯あり）、基礎控除 40,000円/月
+// 税額表（月額表）とは区分の中間値で計算する分だけ数十円ずれることが
+// あり、差は年末調整で精算される（国税庁の注記どおり）。
+// payYear/payMonth は支給日の年・月（0始まり）。未指定時は令和7年分で計算する。
 function estimateIncomeTax(gross, socialAndEmp, dependents, payYear, payMonth) {
-const S = Math.max(0, gross - socialAndEmp);
-const A = S * 12;
-// 支給年月キー（例：2026年12月支給 = 202612）。未指定時は改正前の定数で計算する。
+const A = Math.max(0, gross - socialAndEmp);
 const payKey = payYear == null? 0: payYear * 100 + (payMonth + 1);
-let C, basicDeduction;
+let salaryDeduction, basicDeduction;
 if (payKey >= 202701) {
-// 令和9年分（支給2027年1月以降）。第1帯の上限は 2,033,333円（上記コメント参照）
-if (A <= 2033333) C = 690000;
-else if (A <= 3600000) C = A * 0.3 + 80000;
-else if (A <= 6600000) C = A * 0.2 + 440000;
-else if (A <= 8500000) C = A * 0.1 + 1100000;
-else C = 1950000;
-basicDeduction = 620000;
+// 令和9年分
+if (A <= 169444) salaryDeduction = 57500;
+else if (A <= 299999) salaryDeduction = Math.ceil(A * 0.3 + 6667);
+else if (A <= 549999) salaryDeduction = Math.ceil(A * 0.2 + 36667);
+else if (A <= 708330) salaryDeduction = Math.ceil(A * 0.1 + 91667);
+else salaryDeduction = 162500;
+basicDeduction = A <= 2120833? 51667: A <= 2162499? 40000: A <= 2204166? 26667: A <= 2245833? 13334: 0;
 } else if (payKey >= 202601) {
-// 令和8年分（支給2026年1月〜12月）
-if (A <= 1900000) C = 650000;
-else if (A <= 3600000) C = A * 0.3 + 80000;
-else if (A <= 6600000) C = A * 0.2 + 440000;
-else if (A <= 8500000) C = A * 0.1 + 1100000;
-else C = 1950000;
-basicDeduction = 580000;
+// 令和8年分
+if (A <= 158333) salaryDeduction = 54167;
+else if (A <= 299999) salaryDeduction = Math.ceil(A * 0.3 + 6667);
+else if (A <= 549999) salaryDeduction = Math.ceil(A * 0.2 + 36667);
+else if (A <= 708330) salaryDeduction = Math.ceil(A * 0.1 + 91667);
+else salaryDeduction = 162500;
+basicDeduction = A <= 2120833? 48334: A <= 2162499? 40000: A <= 2204166? 26667: A <= 2245833? 13334: 0;
 } else {
-// 令和7年分まで（支給2025年12月まで）
-if (A <= 1625000) C = 550000;
-else if (A <= 1800000) C = A * 0.4 - 100000;
-else if (A <= 3600000) C = A * 0.3 + 80000;
-else if (A <= 6600000) C = A * 0.2 + 440000;
-else if (A <= 8500000) C = A * 0.1 + 1100000;
-else C = 1950000;
-basicDeduction = 480000;
+// 令和7年分まで
+if (A <= 135416) salaryDeduction = 45834;
+else if (A <= 149999) salaryDeduction = Math.ceil(A * 0.4 - 8333);
+else if (A <= 299999) salaryDeduction = Math.ceil(A * 0.3 + 6667);
+else if (A <= 549999) salaryDeduction = Math.ceil(A * 0.2 + 36667);
+else if (A <= 708330) salaryDeduction = Math.ceil(A * 0.1 + 91667);
+else salaryDeduction = 162500;
+basicDeduction = A <= 2162499? 40000: A <= 2204166? 26667: A <= 2245833? 13334: 0;
 }
-let T = A - C - basicDeduction - 380000 * (dependents || 0);
-if (T <= 0) return 0;
-T = Math.floor(T / 1000) * 1000;
+const B = A - salaryDeduction - basicDeduction - 31667 * (dependents || 0);
+if (B <= 0) return 0;
 const brackets = [
-[1950000, 0.05, 0], [3300000, 0.10, 97500], [6950000, 0.20, 427500],
-[9000000, 0.23, 636000], [18000000, 0.33, 1536000], [40000000, 0.40, 2796000],
-[Infinity, 0.45, 4796000]
+[162500, 0.05105, 0], [275000, 0.10210, 8296], [579166, 0.20420, 36374],
+[750000, 0.23483, 54113], [1500000, 0.33693, 130688], [3333333, 0.40840, 237893],
+[Infinity, 0.45945, 408061]
 ];
-const b = brackets.find(([lim]) => T <= lim);
-return Math.floor((T * b[1] - b[2]) * 1.021 / 12);
+const b = brackets.find(([lim]) => B <= lim);
+return Math.round((B * b[1] - b[2]) / 10) * 10;
 }
 async function computePayroll(staff, y, m) {
 const records = await DB.myAttendanceMonth(staff.id, y, m);
@@ -1051,6 +1051,20 @@ notifyReadError();
 }
 
 // ---------- 個人明細 ----------
+// 辛麺屋所属スタッフの明細では、金額¥0の項目（役職手当・みなし残業・
+// ドリンクバック等の無関係な項目や、未加入の保険料など）を表示しない。
+// 基本給と所得税は¥0でも残す（支給の土台と、税金が掛かっていないことの明示）。
+// 金額が入っている項目は消さない。BAR所属は従来どおり全項目を表示する。
+// 計算・CSV（税理士送付用）の列は変えず、明細の表示だけを絞る。
+function visibleSlipItems(shopName, items) {
+if (shopGroup(shopName) !== "kara") return items;
+return items.filter((i) => i.amount !== 0 || i.label === "基本給" || i.label === "所得税");
+}
+function visibleHistEntries(shop, obj) {
+const entries = Object.entries(obj || {});
+if (shopGroup(shop) !== "kara") return entries;
+return entries.filter(([k, v]) => v !== 0 || k === "基本給" || k === "所得税");
+}
 // CSV・コピー・印刷で使う警告テキスト（例：⚠退勤なし2日／⚠時刻異常1日）
 function warnTextFor(p) {
 const w = [];
@@ -1098,11 +1112,11 @@ $("pay-detail").innerHTML = `
 ${row("労働期間", p.period) + row("労働日数", `${p.days}日`) + row("労働時間", fmtHM(p.workMin)) + row("所定時間外労働", fmtHM(p.otMin + p.weekOtMin))}
 </table></div>
 <div class="card"><h2>支給額</h2><table class="pay-table">
-${p.earnings.map((e) => row(e.label, fmtYen(e.amount))).join("")}
+${visibleSlipItems(s.shop_name, p.earnings).map((e) => row(e.label, fmtYen(e.amount))).join("")}
 <tr class="total"><td>支給合計</td><td class="num">${fmtYen(p.gross)}</td></tr>
 </table></div>
 <div class="card"><h2>控除額</h2><table class="pay-table">
-${p.deductions.map((dd) => row(dd.label, fmtYen(dd.amount))).join("")}
+${visibleSlipItems(s.shop_name, p.deductions).map((dd) => row(dd.label, fmtYen(dd.amount))).join("")}
 <tr class="total"><td>控除合計</td><td class="num">${fmtYen(p.dedTotal)}</td></tr>
 </table></div>
 <div class="card"><h2>備考</h2>
@@ -1115,10 +1129,10 @@ ${est? `<p class="hint" style="text-align:center">概算のため、コピー・
 <p class="hint" style="text-align:center;margin-top:10px">株式会社H&Kグループ</p>
 </div>
 <div class="card"><h2>調整項目の入力（${esc(s.name)}）</h2>
-<div class="field">
+${shopGroup(s.shop_name) === "kara"? "": `<div class="field">
 <label for="adj-drink">ドリンクバック（円）</label>
 <input id="adj-drink" type="number" inputmode="numeric" min="0" step="1" value="${s.drink_back || 0}">
-</div>
+</div>`}
 <div class="field">
 <label for="adj-resident">住民税（円）</label>
 <input id="adj-resident" type="number" inputmode="numeric" min="0" step="1" value="${s.resident_tax || 0}">
@@ -1174,7 +1188,7 @@ const v = Number($(id).value);
 return Number.isFinite(v) && v > 0? Math.round(v): 0;
 };
 const fields = {
-drink_back: num("adj-drink"),
+drink_back: $("adj-drink")? num("adj-drink"): (s.drink_back || 0),
 resident_tax: num("adj-resident"),
 advance_payment: num("adj-advance"),
 other_allowances: collectOthers().filter((o) => o.label !== "" || o.amount > 0)
@@ -1204,10 +1218,10 @@ L.push(`${s.name} 殿`);
 L.push("");
 L.push(`労働期間：${p.period}／労働日数：${p.days}日／労働時間：${fmtHM(p.workMin)}／所定時間外労働：${fmtHM(p.otMin + p.weekOtMin)}`);
 L.push("");
-p.earnings.forEach((e) => L.push(`${e.label}：${fmtYen(e.amount)}`));
+visibleSlipItems(s.shop_name, p.earnings).forEach((e) => L.push(`${e.label}：${fmtYen(e.amount)}`));
 L.push(`支給合計：${fmtYen(p.gross)}`);
 L.push("");
-p.deductions.forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
+visibleSlipItems(s.shop_name, p.deductions).forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
 L.push(`控除合計：${fmtYen(p.dedTotal)}`);
 L.push(`差引支給額：${fmtYen(p.net)}`);
 const [txtPayY, txtPayM] = payDateOf(view.y, view.m);
@@ -1250,9 +1264,9 @@ h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8
 <tr><th>労働時間</th><td>${fmtHM(p.workMin)}</td><th>所定時間外労働</th><td>${fmtHM(p.otMin + p.weekOtMin)}</td></tr>
 </table>
 <h2>支給額</h2>
-<table>${trs(p.earnings, "支給合計", p.gross)}</table>
+<table>${trs(visibleSlipItems(s.shop_name, p.earnings), "支給合計", p.gross)}</table>
 <h2>控除額</h2>
-<table>${trs(p.deductions, "控除合計", p.dedTotal)}</table>
+<table>${trs(visibleSlipItems(s.shop_name, p.deductions), "控除合計", p.dedTotal)}</table>
 <div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
 <div>支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
 <div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
@@ -1298,9 +1312,9 @@ const L = [`給与データ（${view.y}年${view.m + 1}月分）`, "株式会社
 actualPayrolls().forEach(({ staff: s, p}) => {
 L.push(`■ ${s.name}`);
 L.push(`労働日数：${p.days}日／労働時間：${fmtHM(p.workMin)}／所定時間外労働：${fmtHM(p.otMin + p.weekOtMin)}`);
-p.earnings.forEach((e) => L.push(`${e.label}：${fmtYen(e.amount)}`));
+visibleSlipItems(s.shop_name, p.earnings).forEach((e) => L.push(`${e.label}：${fmtYen(e.amount)}`));
 L.push(`支給合計：${fmtYen(p.gross)}`);
-p.deductions.forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
+visibleSlipItems(s.shop_name, p.deductions).forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
 L.push(`控除合計：${fmtYen(p.dedTotal)}`);
 L.push(`差引支給額：${fmtYen(p.net)}`);
 const warn = warnTextFor(p);
@@ -1403,10 +1417,10 @@ L.push(`${r.name} 殿`);
 L.push("");
 L.push(`労働日数：${r.days == null? "―": `${r.days}日`}／労働時間：${r.work_min == null? "―": fmtHM(r.work_min)}／所定時間外労働：${r.ot_min == null? "―": fmtHM(r.ot_min)}`);
 L.push("");
-Object.entries(r.pay || {}).forEach(([k, v]) => L.push(`${k}：${fmtYen(v)}`));
+visibleHistEntries(r.shop, r.pay).forEach(([k, v]) => L.push(`${k}：${fmtYen(v)}`));
 L.push(`支給合計：${fmtYen(r.gross)}`);
 L.push("");
-Object.entries(r.ded || {}).forEach(([k, v]) => L.push(`${k}：${fmtYen(v)}`));
+visibleHistEntries(r.shop, r.ded).forEach(([k, v]) => L.push(`${k}：${fmtYen(v)}`));
 L.push(`控除合計：${fmtYen(r.ded_total)}`);
 L.push(`差引支給額：${fmtYen(r.net)}`);
 L.push(`備考：所属 ${r.shop || "―"}${r.note? `／${r.note}`: ""}`);
@@ -1417,7 +1431,7 @@ function printHistSlip(r) {
 const w = window.open("", "_blank");
 if (!w) { toast("ポップアップがブロックされました"); return; }
 const trs = (obj, totalLabel, total) =>
-Object.entries(obj || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtYen(v)}</td></tr>`).join("") +
+visibleHistEntries(r.shop, obj).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtYen(v)}</td></tr>`).join("") +
 `<tr class="total"><td>${totalLabel}</td><td class="num">${fmtYen(total)}</td></tr>`;
 const lastDay = new Date(hist.y, hist.m + 1, 0).getDate();
 w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
@@ -1510,7 +1524,7 @@ function renderHistDetail(idx) {
 const r = histRows[idx];
 if (!r) return;
 const row = (label, val) => `<tr><td>${esc(label)}</td><td class="num">${esc(val)}</td></tr>`;
-const items = (obj) => Object.entries(obj || {}).map(([k, v]) => row(k, fmtYen(v))).join("");
+const items = (obj) => visibleHistEntries(r.shop, obj).map(([k, v]) => row(k, fmtYen(v))).join("");
 $("hist-detail").innerHTML = `
 <div class="card">
 <div style="text-align:center">
@@ -1867,9 +1881,9 @@ const slip = ({ staff: s, p }) => `<section>
 <tr><th>労働時間</th><td>${fmtHM(p.workMin)}</td><th>所定時間外労働</th><td>${fmtHM(p.otMin + p.weekOtMin)}</td></tr>
 </table>
 <h2>支給額</h2>
-<table>${trs(p.earnings, "支給合計", p.gross)}</table>
+<table>${trs(visibleSlipItems(s.shop_name, p.earnings), "支給合計", p.gross)}</table>
 <h2>控除額</h2>
-<table>${trs(p.deductions, "控除合計", p.dedTotal)}</table>
+<table>${trs(visibleSlipItems(s.shop_name, p.deductions), "控除合計", p.dedTotal)}</table>
 <div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
 <div>支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
 <div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
@@ -1939,7 +1953,7 @@ if (!histRows.length) { toast("この月の実績がありません"); return; }
 const w = window.open("", "_blank");
 if (!w) { toast("ポップアップがブロックされました"); return; }
 const slip = (r) => {
-const trs = (obj, tl, t) => Object.entries(obj || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtYen(v)}</td></tr>`).join("") + `<tr class="total"><td>${tl}</td><td class="num">${fmtYen(t)}</td></tr>`;
+const trs = (obj, tl, t) => visibleHistEntries(r.shop, obj).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtYen(v)}</td></tr>`).join("") + `<tr class="total"><td>${tl}</td><td class="num">${fmtYen(t)}</td></tr>`;
 return `<section>
 <h1>給料支払明細書（${hist.y}年${hist.m + 1}月分）</h1>
 <div class="name">${esc(r.name)} 殿</div>
