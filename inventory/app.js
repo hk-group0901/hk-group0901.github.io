@@ -62,6 +62,7 @@ let editTarget = null; // 編集モーダルの対象（null=新規）
 let purchases = [];   // purchases（表示中の月）+ items をぶら下げた形
 let purMonth = null;  // 仕入れタブの表示月 'YYYY-MM'
 let purPhotoPath = null; // 登録フォームに添付中の写真（Storage パス）
+let purReading = false;  // AI読み取り中（終わるまで登録ボタンを押せなくする）
 let priceChanges = []; // price_changes（全件。適用待ち・適用済み）
 let orderList = [];   // order_list_items（リストタブで表示中の日付分）
 let listDate = null;  // リストタブの表示日 'YYYY-MM-DD'（初期値は今日）
@@ -1605,6 +1606,17 @@ async function resizeForUpload(file) {
 // 応答が null・想定外の形でも例外で固まらないよう try/catch で包む。
 async function handlePhotoFile(file) {
   if (!file) return;
+  // 読み取りが終わる前に空のまま登録されて「仕入先なし ¥0」になるのを防ぐ
+  purReading = true;
+  $("pur-save").disabled = true;
+  try {
+    await handlePhotoFileInner(file);
+  } finally {
+    purReading = false;
+    $("pur-save").disabled = false;
+  }
+}
+async function handlePhotoFileInner(file) {
   openPurchaseForm("写真を準備しています…");
   let uploadBody = file;
   let ext = (file.name.split(".").pop() || "jpg").toLowerCase();
@@ -1735,6 +1747,14 @@ async function submitPurchaseInner() {
   const total = totalRaw === ""
     ? lines.reduce((s, l) => s + num(l.amount), 0)
     : num(totalRaw);
+  if (purReading) {
+    toastError("AIが読み取り中です。終わってから登録してください");
+    return;
+  }
+  // 仕入先・金額・明細が全部空の登録は、読み取り待ちの誤保存の可能性が高い
+  if (!supplier && total === 0 && !lines.length) {
+    if (!confirm("仕入先も金額も入っていません。このまま登録しますか？\n（写真の読み取りが終わっていない場合は「キャンセル」して少し待ってください）")) return;
+  }
   // 未登録品目の自動登録：チェックされた未登録行は品目マスタに新規作成し、
   // その id を明細に紐付ける。同名の品目が既にあれば作らず既存に紐付ける（二重登録防止）。
   // 検索はアーカイブ済みも対象にし、見つかれば active に戻して再利用する。
