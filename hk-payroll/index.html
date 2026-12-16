@@ -182,12 +182,18 @@
     <!-- 税理士送付用の一括出力 -->
     <div class="card">
       <h2>税理士送付用の一括出力</h2>
-      <div class="pay-actions" style="margin-top:0">
+      <button class="btn-share" id="btn-printall" type="button" style="width:100%">明細書を全員分まとめて印刷・PDF</button>
+      <div class="pay-actions">
         <button class="btn-share" id="btn-csv" type="button">税理士用CSVを出す</button>
         <button class="btn-share alt" id="btn-copy-all" type="button">全員分をコピー</button>
       </div>
-      <button class="btn-ghost" id="btn-share-all" type="button">全員分を共有する</button>
-      <p class="hint">表示中の月の全員分を、明細と同じ様式でまとめて出します。</p>
+      <button class="btn-ghost" id="btn-share-all" type="button" style="width:100%;margin-top:10px">全員分を共有する</button>
+      <div class="field" style="margin-top:16px">
+        <label for="tax-email">税理士のメールアドレス</label>
+        <input class="tax-email" id="tax-email" type="email" autocomplete="email" placeholder="例：zeirishi@example.jp">
+      </div>
+      <button class="btn-share alt" id="btn-tax-mail" type="button" style="width:100%">税理士へメール下書きを開く</button>
+      <p class="hint" style="margin-top:10px">表示中の月の全員分（打刻実績のあるスタッフ）を、明細書の様式で1人1ページにまとめて出します。送り方は2通り：①「明細書を全員分まとめて印刷・PDF」で印刷画面を開き、共有からメールを選ぶとPDFが添付されます。②先にPDFを保存してから「税理士へメール下書きを開く」で下書きを開き、保存したPDF（とCSV）を添付して送ってください。送信は下書きを確認してから行ってください。</p>
     </div>
 
     <!-- 月の売上 -->
@@ -221,7 +227,13 @@
         <button class="btn-share alt" id="btn-hist-copy" type="button">全員分をコピー</button>
       </div>
       <button class="btn-ghost" id="btn-hist-share" type="button" style="width:100%">全員分を共有する</button>
-      <button class="btn-ghost" id="btn-hist-printall" type="button" style="width:100%;margin-top:10px">明細書を全員分まとめて印刷・PDF</button>
+      <button class="btn-share" id="btn-hist-printall" type="button" style="width:100%;margin-top:10px">明細書を全員分まとめて印刷・PDF</button>
+      <div class="field" style="margin-top:16px">
+        <label for="tax-email-hist">税理士のメールアドレス</label>
+        <input class="tax-email" id="tax-email-hist" type="email" autocomplete="email" placeholder="例：zeirishi@example.jp">
+      </div>
+      <button class="btn-share alt" id="btn-hist-tax-mail" type="button" style="width:100%">税理士へメール下書きを開く</button>
+      <p class="hint" style="margin-top:10px">明細書PDFは印刷画面の共有からメールに添付できます。下書きを開いた場合は、保存したPDF（とCSV）を添付して、内容を確認してから送信してください。</p>
       <p class="hint" style="margin-top:10px">以前の給料アプリに残っていた確定済みの明細です（2025年8月分〜2026年10月分）。退職したスタッフの分も含まれます。行をタップすると内訳が見られます。</p>
     </div>
     <div id="hist-detail"></div>

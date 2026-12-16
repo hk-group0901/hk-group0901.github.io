@@ -1350,6 +1350,59 @@ try { await navigator.clipboard.writeText(text); toast("共有機能がないた
 catch (e) { toast("共有できませんでした");}
 }
 });
+$("btn-printall").addEventListener("click", () => {
+if (!payrolls.length) { toast("先に給与一覧を表示してね"); return; }
+printAllCalcSlips();
+});
+
+// ---------- 税理士へのメール送付 ----------
+// 送信先はこの端末に保存する（localStorage）。アプリから直接は送らず、
+// メール下書きを開くだけ。PDF・CSVの添付と送信は確認のうえ手動で行う。
+const TAX_EMAIL_KEY = "hk_payroll_tax_email";
+function syncTaxEmailInputs() {
+const v = localStorage.getItem(TAX_EMAIL_KEY) || "";
+document.querySelectorAll(".tax-email").forEach((el) => { if (el.value !== v) el.value = v; });
+}
+document.querySelectorAll(".tax-email").forEach((el) => {
+el.addEventListener("input", () => {
+localStorage.setItem(TAX_EMAIL_KEY, el.value.trim());
+document.querySelectorAll(".tax-email").forEach((o) => { if (o !== el) o.value = el.value; });
+});
+});
+syncTaxEmailInputs();
+function taxMailBody(periodLabel, count, tGross, tDed, tNet) {
+return [
+"お世話になっております。株式会社H&Kグループの神坂です。",
+"",
+`${periodLabel}の給与明細（全${count}名分）を送付いたします。`,
+"明細書PDF（全員分）と給与データCSVを添付しております。",
+"",
+`支給合計：${fmtYen(tGross)}`,
+`控除合計：${fmtYen(tDed)}`,
+`差引支給額合計：${fmtYen(tNet)}`,
+"",
+"ご確認のほど、よろしくお願いいたします。",
+"",
+"株式会社H&Kグループ",
+"神坂 春貴",
+].join("\n");
+}
+function openTaxMailDraft(subject, body) {
+const to = (localStorage.getItem(TAX_EMAIL_KEY) || "").trim();
+if (to && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) { toast("メールアドレスの形式を確認してね"); return; }
+const url = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+window.location.href = url;
+toast(to? "メール下書きを開きました。PDFとCSVを添付して確認してから送ってね"
+: "メール下書きを開きました。宛先と添付（PDF・CSV）を入れて確認してから送ってね");
+}
+$("btn-tax-mail").addEventListener("click", () => {
+const list = actualPayrolls();
+if (!list.length) { toast("この月の計算データがありません"); return; }
+const sum = (fn) => list.reduce((a, x) => a + fn(x.p), 0);
+openTaxMailDraft(
+`給与明細 ${view.y}年${view.m + 1}月分（株式会社H&Kグループ）`,
+taxMailBody(`${view.y}年${view.m + 1}月分`, list.length, sum((p) => p.gross), sum((p) => p.dedTotal), sum((p) => p.net)));
+});
 
 // ---------- 月の売上入力 ----------
 async function renderSales() {
@@ -1492,6 +1545,13 @@ $("btn-hist-share").addEventListener("click", async () => {
 if (!histRows.length) { toast("この月の実績がありません"); return; }
 const text = histRows.map((r) => histTextFor(r)).join("\n\n--------------------\n\n");
 await shareText("給与実績", text);
+});
+$("btn-hist-tax-mail").addEventListener("click", () => {
+if (!histRows.length) { toast("この月の実績がありません"); return; }
+const sum = (fn) => histRows.reduce((a, r) => a + fn(r), 0);
+openTaxMailDraft(
+`給与明細 ${hist.y}年${hist.m + 1}月分（株式会社H&Kグループ）`,
+taxMailBody(`${hist.y}年${hist.m + 1}月分`, histRows.length, sum((r) => r.gross), sum((r) => r.ded_total), sum((r) => r.net)));
 });
 
 function renderHistDetail(idx) {
