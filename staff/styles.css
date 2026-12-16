@@ -693,8 +693,6 @@ body.admin-dark .logout-row button { color: #9C8692; }
 .slip .pay-table td:first-child { width: 55%; }
 .slip .pay-table td.num { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .slip .pay-table tr.total td { background: #EDF1F7; color: #1A2E4A; font-weight: 900; border-top: 1px solid #C2CDD9; }
-.slip-remarks { margin-top: 16px; font-size: .88rem; color: #44566C; }
-.slip-remarks .r-title { font-weight: 900; color: #1A2E4A; margin-bottom: 2px; }
 .slip-foot { text-align: right; color: #66788E; font-size: .85rem; margin-top: 18px; }
 @media (max-width: 480px) {
   .slip-net .amt { font-size: 1.5rem; }

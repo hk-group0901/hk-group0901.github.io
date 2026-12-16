@@ -2331,7 +2331,7 @@ return items.filter((i) => i.amount !== 0 || i.label === "基本給" || i.label 
 
 // ---------- 給与明細 A案（会社らしい表形式）の共通HTML ----------
 // 画面表示（styles.css の .slip 系）と印刷・PDF（SLIP_PRINT_CSS）で
-// 同じHTMLを使う。remarks は表示用に整えた行の配列（必要な箇所は呼び出し側で esc 済み）。
+// 同じHTMLを使う。
 function slipHTML(o) {
 const rows = (arr) => arr.map(([l, v]) => `<tr><td>${esc(l)}</td><td class="num">${esc(v)}</td></tr>`).join("");
 const items = (arr, totalLabel, total) =>
@@ -2348,7 +2348,6 @@ return `<section class="slip">
 <table class="pay-table">${items(o.earnings, "支給合計", o.gross)}</table>
 <div class="slip-sec">控除</div>
 <table class="pay-table">${items(o.deductions, "控除合計", o.dedTotal)}</table>
-${o.remarks && o.remarks.length? `<div class="slip-remarks"><div class="r-title">備考</div>${o.remarks.join("<br>")}</div>`: ""}
 <div class="slip-foot">株式会社H&amp;Kグループ</div>
 </div>
 </section>`;
@@ -2376,8 +2375,6 @@ body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#1D2A3A;font-si
 .pay-table td:first-child{width:55%}
 .pay-table td.num{text-align:right}
 .pay-table tr.total td{background:#EDF1F7;color:#1A2E4A;font-weight:900}
-.slip-remarks{margin-top:16px;font-size:12px;color:#44566C}
-.slip-remarks .r-title{font-weight:900;color:#1A2E4A;margin-bottom:2px}
 .slip-foot{text-align:right;color:#66788E;font-size:12px;margin-top:18px}
 `;
 function slipPrintDoc(title, slipsHTML) {
@@ -2406,12 +2403,12 @@ $("pay-cross-table").innerHTML = "";
 $("pay-attendance").innerHTML = "";
 $("pay-earnings").innerHTML = "";
 $("pay-deductions").innerHTML = "";
-$("pay-remarks").innerHTML = "";
+$("pay-load-error").innerHTML = "";
 $("pay-estimate-card").style.display = "none";
 const seq0 = DB.readErrSeq;
 const p = await computePayroll(ME, y, m);
 // 読み取り失敗時は ¥0 の明細と誤認させないようエラー表示にする
-if (loadErrorBanner($("pay-remarks"), () => renderPay(), seq0)) {
+if (loadErrorBanner($("pay-load-error"), () => renderPay(), seq0)) {
 $("pay-net").textContent = "読み込めませんでした";
 $("pay-cross-amount").textContent = "読み込めませんでした";
 return;
@@ -2446,17 +2443,6 @@ visibleSlipItems(ME.shop_name || "辛麺屋 物語 中町本店", p.earnings).ma
 $("pay-deductions").innerHTML =
 visibleSlipItems(ME.shop_name || "辛麺屋 物語 中町本店", p.deductions).map((d) => row(d.label, fmtYen(d.amount))).join("") +
 `<tr class="total"><td>控除合計</td><td class="num">${fmtYen(p.dedTotal)}</td></tr>`;
-const remarkLines = [];
-if (p.openRecords && p.openRecords.length) remarkLines.push(`⚠ 退勤打刻がない日があります（${p.openRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日の給与は計算に入っていません。打刻の訂正依頼を出してください。`);
-if (p.invalidRecords && p.invalidRecords.length) remarkLines.push(`⚠ 時刻異常${p.invalidRecords.length}日（${p.invalidRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）：退勤が出勤より前の日があります。この日の労働時間は0として計算しています。打刻の訂正依頼を出してください。`);
-if (p.crossPay > 0) remarkLines.push(`辛麺屋出勤手当 ${fmtYen(p.crossRate)} × ${p.crossDays}日分を、所定時間外賃金として加算しています。`);
-if (p.payType === "salary") remarkLines.push(`社員（月給制）のため、固定給（基本給＋各種手当）で計算しています。`);
-if (p.quotaState === "achieved") remarkLines.push(`今月はノルマ達成のため、時給${fmtYen(p.wage)}（深夜手当込み）で計算しています。`);
-else if (p.quotaState === "missed") remarkLines.push(`今月の売上はノルマ未達のため、通常時給＋深夜割増で計算しています。`);
-else if (p.quotaState === "unknown") remarkLines.push(`今月の売上がまだ集計されていないため、通常時給で仮計算しています。`);
-else if (p.nightIncluded) remarkLines.push(`時給は深夜手当込みのため、深夜割増は上乗せしていません。`);
-remarkLines.push(`所得税・社会保険料は概算です。`);
-$("pay-remarks").innerHTML = remarkLines.join("<br>");
 }
 $("pay-prev").addEventListener("click", () => { shiftMonth(payState, -1); renderPay();});
 $("pay-next").addEventListener("click", () => { shiftMonth(payState, 1); renderPay();});
@@ -2476,9 +2462,6 @@ L.push("");
 visibleSlipItems(ME.shop_name || "辛麺屋 物語 中町本店", p.deductions).forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
 L.push(`控除合計：${fmtYen(p.dedTotal)}`);
 L.push(`差引支給額：${fmtYen(p.net)}`);
-if (p.crossPay > 0) L.push(`辛麺屋出勤手当：${fmtYen(p.crossRate)} × ${p.crossDays}日（所定時間外賃金として支給）`);
-if (p.payType === "salary") L.push(`社員（月給制）のため、固定給で計算しています`);
-L.push(`備考：所属店舗 ${ME.shop_name || "辛麺屋 物語 中町本店"}`);
 L.push("株式会社H&Kグループ");
 return L.join("\n");
 }
@@ -2499,15 +2482,6 @@ $("btn-print-pay").addEventListener("click", () => {
 const p = lastPayroll; if (!p) return;
 const w = window.open("", "_blank");
 if (!w) { toast("ポップアップがブロックされました"); return;}
-// 画面表示と揃える：支払予定日と、退勤なし・時刻異常の警告も印刷に出す
-const printPayDate = new Date(payState.y, payState.m + 1, PR.payDay);
-const warnLines = [];
-if (p.openRecords && p.openRecords.length) warnLines.push(`⚠ 退勤打刻がない日があります（${p.openRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）。この日の給与は計算に入っていません。打刻の訂正依頼を出してください。`);
-if (p.invalidRecords && p.invalidRecords.length) warnLines.push(`⚠ 時刻異常${p.invalidRecords.length}日（${p.invalidRecords.map((d) => d.slice(5).replace("-", "/")).join("・")}）：退勤が出勤より前の日があります。この日の労働時間は0として計算しています。打刻の訂正依頼を出してください。`);
-const remarks = [];
-if (DEMO) remarks.push(`<span style="color:#B00;font-weight:700">${esc(DEMO_NOTE)}</span>`);
-warnLines.forEach((t) => remarks.push(`<span style="color:#B00;font-weight:700">${esc(t)}</span>`));
-remarks.push("所得税・社会保険料は概算です。");
 w.document.write(slipPrintDoc("給料支払明細書", slipHTML({
 periodLabel: `${payState.y}年${payState.m + 1}月分`,
 name: ME.name,
@@ -2517,7 +2491,6 @@ payDateLabel: `支払予定日：${printPayDate.getFullYear()}年${printPayDate.
 attendance: [["労働期間", p.period], ["労働日数", `${p.days}日`], ["労働時間", fmtHM(p.workMin)], ["所定時間外労働", fmtHM(p.otMin + p.weekOtMin)]],
 earnings: visibleSlipItems(ME.shop_name || "辛麺屋 物語 中町本店", p.earnings), gross: p.gross,
 deductions: visibleSlipItems(ME.shop_name || "辛麺屋 物語 中町本店", p.deductions), dedTotal: p.dedTotal,
-remarks
 })));
 w.document.close();
 });
@@ -3132,7 +3105,6 @@ payDateLabel: `支払予定日：${admPayDate.getFullYear()}年${admPayDate.getM
 attendance: [["労働期間", p.period], ["労働日数", `${p.days}日`], ["労働時間", p.payType === "salary"? "—": fmtHM(p.workMin)], ["所定時間外労働", p.payType === "salary"? "—": fmtHM(p.otMin + p.weekOtMin)]],
 earnings: visibleSlipItems(s.shop_name, p.earnings), gross: p.gross,
 deductions: visibleSlipItems(s.shop_name, p.deductions), dedTotal: p.dedTotal,
-remarks: ["所得税・社会保険料は概算です。"]
 });
 $("adm-pay-detail").scrollIntoView({ behavior: "smooth", block: "start"});
 }
