@@ -948,11 +948,16 @@ prev.style.opacity = prev.disabled? "0.35": "";
 next.style.opacity = next.disabled? "0.35": "";
 }
 
+let renderAllSeq = 0;
 async function renderAll() {
+const seq = ++renderAllSeq;
 $("pay-month-title").textContent = `${view.y}年${view.m + 1}月分`;
 await renderQuota();
+if (seq !== renderAllSeq) return; // 古い描画はここで止める
 await renderPayrolls();
+if (seq !== renderAllSeq) return;
 await renderSales();
+if (seq !== renderAllSeq) return;
 updatePayNav();
 }
 
@@ -983,23 +988,37 @@ $("quota-body").innerHTML = achieved
 }
 
 // ---------- 給与一覧 ----------
+// 再描画が重なると（月移動の連打・保存後の再計算など）非同期計算が
+// インターリーブし、共有配列 payrolls へ後半のスタッフが二重に積まれて
+// 一覧・合計・税理士用出力が重複する（2026-12-16 実機で発生）。
+// 対策: 計算結果はローカル配列に積み、世代番号が最新の場合だけ
+// payrolls と画面へ反映する。古い世代の結果は捨てる。
+let payRenderSeq = 0;
 async function renderPayrolls() {
+const seq = ++payRenderSeq;
+const y = view.y, m = view.m; // 計算中に月が変わっても対象月を固定する
 // 計算には人数分の非同期処理が要るため、処理中は「読み込み中…」を出し、
 // 前の月の表示が固まったまま残って見えないようにする。
 $("pay-list").innerHTML = `<p class="hint" style="padding:14px 4px">読み込み中…</p>`;
 $("pay-totals").innerHTML = "";
-payrolls = [];
+const rows = [];
+const seenStaff = new Set();
 for (const s of STAFF) {
-const p = await computePayroll(s, view.y, view.m);
+if (seenStaff.has(s.id)) continue; // STAFF 側に重複があっても1人1行
+seenStaff.add(s.id);
+const p = await computePayroll(s, y, m);
 // 打刻がまだ無い月は、時給制スタッフについて確定シフトから概算を計算して
 // 「概算」と明示して表示する（社員・神坂さん本人は対象外。本人は STAFF に含まれない）。
 // 概算は画面表示専用で、税理士用CSV・コピー・印刷には混ぜない。
 let est = null;
 if (s.pay_type!== "salary" && p.attCount === 0) {
-est = await computeShiftEstimate(s, view.y, view.m);
+est = await computeShiftEstimate(s, y, m);
 }
-payrolls.push({ staff: s, p, est });
+if (seq !== payRenderSeq) return; // 新しい再描画が始まっていたら結果を捨てる
+rows.push({ staff: s, p, est });
 }
+if (seq !== payRenderSeq) return;
+payrolls = rows;
 $("pay-list").innerHTML = payrolls.map(({ staff: s, p, est}, i) => {
 const d = est || p; // 概算がある月は概算の数字を表示する
 return `<button type="button" class="adm-pay-row" data-pay-idx="${i}">
@@ -1432,7 +1451,16 @@ w.document.close();
 
 // ---------- 税理士送付用の一括出力 ----------
 // 概算（打刻なし・シフトからの計算）は出力に混ぜない。出力対象は打刻実績のあるスタッフのみ。
-const actualPayrolls = () => payrolls.filter((x) =>!x.est);
+// 万一 payrolls に重複が混ざっても、税理士用PDF・CSV・コピー・印刷・メール合計へ
+// 同じ人を二重に出さないよう staff.id で一意化する（2026-12-16 重複バグ対策）。
+const actualPayrolls = () => {
+const seen = new Set();
+return payrolls.filter((x) => {
+if (x.est || seen.has(x.staff.id)) return false;
+seen.add(x.staff.id);
+return true;
+});
+};
 const PAYROLL_CSV_COLS = ["氏名", "労働日数", "労働時間", "所定時間外労働",
 "基本給", "役職手当", "深夜手当", "みなし残業", "交通費", "ドリンクバック",
 "所定時間外賃金", "所定時間外割増", "その他手当", "支給合計",
@@ -1589,11 +1617,15 @@ await renderSales();
 // ============================================================
 const hist = { y: 2026, m: 9 }; // 取り込み最終月（2026年10月）から表示
 let histRows = [];
+let histRenderSeq = 0;
 async function renderHistory() {
+const seq = ++histRenderSeq;
 const card = $("hist-card");
 if (DEMO) { card.style.display = "none"; return; }
 $("hist-month-title").textContent = `${hist.y}年${hist.m + 1}月分`;
-histRows = await DB.listPayrollHistory(hist.y, hist.m);
+const rows = await DB.listPayrollHistory(hist.y, hist.m);
+if (seq !== histRenderSeq) return; // 古い月の結果で上書きしない
+histRows = rows;
 $("hist-detail").innerHTML = "";
 if (!histRows.length) {
 $("hist-list").innerHTML = `<p class="hint">この月の実績データはありません。</p>`;
