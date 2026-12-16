@@ -1,16 +1,16 @@
 /* 辛麺屋 物語 給与アプリ Service Worker
    - 静的ファイルのキャッシュ（オフラインでも画面が開けるように）
 */
-const CACHE_NAME = "hk-payroll-v25";
+const CACHE_NAME = "hk-payroll-v26";
 const STATIC_FILES = [
-  "./?v=25",
-  "./index.html?v=25",
-  "./styles.css?v=25",
-  "./app.js?v=25",
-  "./config.js?v=25",
-  "./manifest.json?v=25",
-  "./icons/icon-192.png?v=25",
-  "./icons/icon-512.png?v=25"
+  "./?v=26",
+  "./index.html?v=26",
+  "./styles.css?v=26",
+  "./app.js?v=26",
+  "./config.js?v=26",
+  "./manifest.json?v=26",
+  "./icons/icon-192.png?v=26",
+  "./icons/icon-512.png?v=26"
 ];
 
 self.addEventListener("install", (event) => {

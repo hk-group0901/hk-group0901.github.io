@@ -1121,6 +1121,115 @@ ${slipsHTML}
 <script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
 </body></html>`;
 }
+
+// ---------- 明細書PDFの生成・共有（A案様式をそのままデータで送る） ----------
+// 画面の明細と同じ内容をキャンバスに描いてPDFファイルにする。
+// 共有シート（LINE・メール等）でそのまま送れ、対応していない端末では
+// ダウンロードになる。送信先の選択と送信は本人が共有シートで行う。
+async function slipPdfBlob(o) {
+const W = 1240, H = 1754, M = 90, CW = W - M * 2;
+const rowCount = o.attendance.length + o.earnings.length + o.deductions.length + 2;
+const rowH = Math.min(54, Math.floor((H - 830) / Math.max(rowCount, 1)));
+const cv = document.createElement("canvas");
+cv.width = W; cv.height = H;
+const c = cv.getContext("2d");
+const NAVY = "#1A2E4A", INK = "#1D2A3A", SUB = "#66788E", LINE = "#C2CDD9", BG = "#EDF1F7";
+const sans = '"Hiragino Sans","Noto Sans JP",sans-serif';
+c.fillStyle = "#fff"; c.fillRect(0, 0, W, H);
+c.strokeStyle = "#93A3B8"; c.lineWidth = 2; c.strokeRect(M, 70, CW, H - 140);
+let y = 70;
+// ヘッダー
+c.fillStyle = NAVY; c.fillRect(M, y, CW, 118);
+c.fillStyle = "#fff"; c.textBaseline = "middle";
+c.font = `700 54px "Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif`;
+c.textAlign = "left"; c.fillText("給料支払明細書", M + 36, y + 62);
+c.font = `34px ${sans}`; c.fillStyle = "#D7E0EC"; c.textAlign = "right";
+c.fillText(o.periodLabel, M + CW - 36, y + 62);
+y += 118 + 34;
+// 名前行
+c.fillStyle = INK; c.textAlign = "left"; c.font = `900 46px ${sans}`;
+c.fillText(`${o.name} 殿`, M + 36, y + 30);
+c.font = `28px ${sans}`; c.fillStyle = SUB; c.textAlign = "right";
+c.fillText(o.shop || "", M + CW - 36, y + 34);
+y += 74;
+c.fillStyle = NAVY; c.fillRect(M + 36, y, CW - 72, 4);
+y += 30;
+// 差引支給額
+c.fillStyle = BG; c.fillRect(M + 36, y, CW - 72, 118);
+c.strokeStyle = NAVY; c.lineWidth = 3; c.strokeRect(M + 36, y, CW - 72, 118);
+c.fillStyle = NAVY; c.textAlign = "left"; c.font = `900 34px ${sans}`;
+c.fillText(o.netLabel || "差引支給額", M + 64, y + (o.payDateLabel ? 42 : 62));
+if (o.payDateLabel) { c.font = `26px ${sans}`; c.fillStyle = SUB; c.fillText(o.payDateLabel, M + 64, y + 84); }
+c.fillStyle = NAVY; c.textAlign = "right"; c.font = `900 72px ${sans}`;
+c.fillText(fmtYen(o.net), M + CW - 64, y + 62);
+y += 118 + 26;
+const section = (title, rows, totalLabel, total) => {
+c.fillStyle = NAVY; c.fillRect(M + 36, y, CW - 72, 52);
+c.fillStyle = "#fff"; c.textAlign = "left"; c.font = `800 30px ${sans}`;
+c.fillText(title.split("").join("　"), M + 56, y + 28);
+y += 52;
+const all = totalLabel ? [...rows, [totalLabel, fmtYen(total), true]] : rows;
+all.forEach(([l, v, isTotal]) => {
+if (isTotal) { c.fillStyle = BG; c.fillRect(M + 36, y, CW - 72, rowH); }
+c.strokeStyle = LINE; c.lineWidth = 1.5;
+c.strokeRect(M + 36, y, CW - 72, rowH);
+c.beginPath(); c.moveTo(M + 36 + (CW - 72) * 0.55, y); c.lineTo(M + 36 + (CW - 72) * 0.55, y + rowH); c.stroke();
+c.fillStyle = isTotal ? NAVY : INK;
+c.font = `${isTotal ? "900" : "400"} 30px ${sans}`;
+c.textAlign = "left"; c.fillText(String(l), M + 60, y + rowH / 2 + 1);
+c.textAlign = "right"; c.fillText(String(v), M + CW - 60, y + rowH / 2 + 1);
+y += rowH;
+});
+y += 22;
+};
+section("勤怠", o.attendance, null, 0);
+section("支給", o.earnings.map((i) => [i.label, fmtYen(i.amount)]), "支給合計", o.gross);
+section("控除", o.deductions.map((i) => [i.label, fmtYen(i.amount)]), "控除合計", o.dedTotal);
+c.fillStyle = SUB; c.textAlign = "right"; c.font = `28px ${sans}`;
+c.fillText("株式会社H&Kグループ", M + CW - 36, H - 130);
+const jpeg = await new Promise((res) => cv.toBlob(res, "image/jpeg", 0.92));
+const img = new Uint8Array(await jpeg.arrayBuffer());
+// JPEGをそのまま貼った最小構成のPDF（A4 1ページ）を組み立てる
+const enc = new TextEncoder();
+const parts = []; let len = 0; const offsets = [];
+const push = (u8) => { parts.push(u8); len += u8.length; };
+const pushStr = (s) => push(enc.encode(s));
+pushStr("%PDF-1.4\n");
+const obj = (n, body) => { offsets[n] = len; pushStr(`${n} 0 obj\n`); if (typeof body === "string") pushStr(body); else push(body); pushStr("\nendobj\n"); };
+obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>");
+const content = "q 595 0 0 842 0 0 cm /Im1 Do Q";
+obj(4, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+offsets[5] = len;
+pushStr(`5 0 obj\n<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`);
+push(img);
+pushStr("\nendstream\nendobj\n");
+const xrefPos = len;
+let xref = "xref\n0 6\n0000000000 65535 f \n";
+for (let i = 1; i <= 5; i++) xref += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+pushStr(xref + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`);
+return new Blob(parts, { type: "application/pdf" });
+}
+async function shareSlipPdf(o, filename, text) {
+try {
+const blob = await slipPdfBlob(o);
+const file = new File([blob], filename, { type: "application/pdf" });
+if (navigator.canShare && navigator.canShare({ files: [file] })) {
+await navigator.share({ files: [file], title: "給料支払明細書", text: text || "" });
+return;
+}
+const a = document.createElement("a");
+a.href = URL.createObjectURL(blob);
+a.download = filename;
+a.click();
+setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+toast("明細書PDFをダウンロードしました");
+} catch (e) {
+if (e && e.name === "AbortError") return; // 共有シートのキャンセル
+toast("PDFを作成できませんでした");
+}
+}
 // CSV・コピー・印刷で使う警告テキスト（例：⚠退勤なし2日／⚠時刻異常1日）
 function warnTextFor(p) {
 const w = [];
@@ -1155,7 +1264,9 @@ ${est? `<p class="hint" style="text-align:center">概算のため、コピー・
 <button class="btn-share" id="d-copy" type="button">明細をコピー</button>
 <button class="btn-share alt" id="d-share" type="button">共有する</button>
 </div>
-<button class="btn-ghost" id="d-print" type="button" style="width:100%;margin-top:10px">明細を印刷・PDFにする</button>`}
+<button class="btn-primary" id="d-pdf" type="button" style="width:100%;margin-top:10px">明細書PDFをスタッフへ送る</button>
+<p class="hint" style="margin-top:6px">共有シートが開きます。LINEやメールでそのスタッフ本人へ送ってください。</p>
+<button class="btn-ghost" id="d-print" type="button" style="width:100%;margin-top:10px">明細を印刷する</button>`}
 <div class="card"><h2>調整項目の入力（${esc(s.name)}）</h2>
 ${shopGroup(s.shop_name) === "kara"? "": `<div class="field">
 <label for="adj-drink">ドリンクバック（円）</label>
@@ -1196,6 +1307,9 @@ catch (e) { toast("共有できませんでした");}
 }
 });
 $("d-print").addEventListener("click", () => printPayslip(s, pAct));
+$("d-pdf").addEventListener("click", () => shareSlipPdf(slipObjFor(s, pAct),
+`給料支払明細書_${view.y}年${view.m + 1}月分_${s.name}.pdf`,
+`${s.name}さん、${view.y}年${view.m + 1}月分の給料支払明細書です。`));
 }
 $("btn-adj-add").addEventListener("click", () => {
 const cur = collectOthers();
@@ -1260,10 +1374,8 @@ if (warn) L.push(warn);
 L.push("株式会社H&Kグループ");
 return L.join("\n");
 }
-function printPayslip(s, p) {
-const w = window.open("", "_blank");
-if (!w) { toast("ポップアップがブロックされました"); return;}
-w.document.write(slipPrintDoc("給料支払明細書", slipHTML({
+function slipObjFor(s, p) {
+return {
 periodLabel: `${view.y}年${view.m + 1}月分`,
 name: s.name,
 shop: s.shop_name || "辛麺屋 物語 中町本店",
@@ -1272,7 +1384,12 @@ payDateLabel: `支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(v
 attendance: [["労働期間", p.period], ["労働日数", `${p.days}日`], ["労働時間", fmtHM(p.workMin)], ["所定時間外労働", fmtHM(p.otMin + p.weekOtMin)]],
 earnings: visibleSlipItems(s.shop_name, p.earnings), gross: p.gross,
 deductions: visibleSlipItems(s.shop_name, p.deductions), dedTotal: p.dedTotal,
-})));
+};
+}
+function printPayslip(s, p) {
+const w = window.open("", "_blank");
+if (!w) { toast("ポップアップがブロックされました"); return;}
+w.document.write(slipPrintDoc("給料支払明細書", slipHTML(slipObjFor(s, p))));
 w.document.close();
 }
 
@@ -1479,20 +1596,23 @@ L.push(`差引支給額：${fmtYen(r.net)}`);
 L.push("株式会社H&Kグループ");
 return L.join("\n");
 }
-function printHistSlip(r) {
-const w = window.open("", "_blank");
-if (!w) { toast("ポップアップがブロックされました"); return; }
+function slipObjHist(r) {
 const lastDay = new Date(hist.y, hist.m + 1, 0).getDate();
 const toItems = (obj) => visibleHistEntries(r.shop, obj).map(([k, v]) => ({ label: k, amount: v }));
-w.document.write(slipPrintDoc("給料支払明細書", slipHTML({
-periodLabel: `${hist.y}年${hist.m + 1}月分（実績）`,
+return {
+periodLabel: `${hist.y}年${hist.m + 1}月分`,
 name: r.name,
 shop: r.shop || "",
 net: r.net,
 attendance: [["労働期間", `${hist.y}年${hist.m + 1}月1日〜${hist.m + 1}月${lastDay}日`], ["労働日数", r.days == null? "―": `${r.days}日`], ["労働時間", r.work_min == null? "―": fmtHM(r.work_min)], ["所定時間外労働", r.ot_min == null? "―": fmtHM(r.ot_min)]],
 earnings: toItems(r.pay), gross: r.gross,
 deductions: toItems(r.ded), dedTotal: r.ded_total,
-})));
+};
+}
+function printHistSlip(r) {
+const w = window.open("", "_blank");
+if (!w) { toast("ポップアップがブロックされました"); return; }
+w.document.write(slipPrintDoc("給料支払明細書", slipHTML(slipObjHist(r))));
 w.document.close();
 }
 async function shareText(title, text) {
@@ -1574,7 +1694,9 @@ deductions: toItems(r.ded), dedTotal: r.ded_total,
 <button class="btn-share" id="hist-copy" type="button">明細をコピー</button>
 <button class="btn-share alt" id="hist-share" type="button">共有する</button>
 </div>
-<button class="btn-ghost" id="hist-print" type="button" style="width:100%">明細を印刷・PDFにする</button>
+<button class="btn-primary" id="hist-pdf" type="button" style="width:100%">明細書PDFをスタッフへ送る</button>
+<p class="hint" style="margin-top:6px">共有シートが開きます。LINEやメールでそのスタッフ本人へ送ってください。</p>
+<button class="btn-ghost" id="hist-print" type="button" style="width:100%;margin-top:10px">明細を印刷する</button>
 <div class="pay-actions">
 <button class="btn-share" id="hist-edit" type="button">編集する</button>
 <button class="btn-share alt" id="hist-del" type="button">削除する</button>
@@ -1587,6 +1709,9 @@ catch (e) { toast("コピーできませんでした"); }
 });
 $("hist-share").addEventListener("click", () => shareText("給料支払明細書", histTextFor(r)));
 $("hist-print").addEventListener("click", () => printHistSlip(r));
+$("hist-pdf").addEventListener("click", () => shareSlipPdf(slipObjHist(r),
+`給料支払明細書_${hist.y}年${hist.m + 1}月分_${r.name}.pdf`,
+`${r.name}さん、${hist.y}年${hist.m + 1}月分の給料支払明細書です。`));
 $("hist-edit").addEventListener("click", () => { showMainView("manual"); openManualForm(r); });
 $("hist-del").addEventListener("click", async () => {
 if (!confirm(`${r.name}さんの${hist.y}年${hist.m + 1}月分の実績を削除しますか？`)) return;
