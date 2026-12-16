@@ -261,48 +261,46 @@
     </div>
 
     <div id="pay-slip-area">
-    <div class="card" style="text-align:center">
-      <div style="font-size:1.25rem;font-weight:900" id="pay-slip-title">給料支払明細書</div>
-      <div style="font-size:1.1rem;font-weight:800;margin-top:4px"><span id="pay-staff-name"></span> 殿</div>
-    </div>
-
-    <div class="pay-hero">
-      <div class="label">差引支給額（お給料）</div>
-      <div class="amount" id="pay-net">¥0</div>
-      <div class="hint" id="pay-date-note"></div>
-    </div>
-
-    <div class="card">
-      <h2>勤怠</h2>
-      <table class="pay-table" id="pay-attendance"></table>
-    </div>
-
-    <div class="card">
-      <h2>支給額</h2>
-      <table class="pay-table" id="pay-earnings"></table>
-    </div>
-
-    <div class="card">
-      <h2>控除額</h2>
-      <table class="pay-table" id="pay-deductions"></table>
-    </div>
-
-    <div class="card">
-      <h2>備考</h2>
-      <div id="pay-remarks" class="hint"></div>
-      <div class="pay-actions">
-        <button class="btn-share" id="btn-copy-pay">明細をコピー</button>
-        <button class="btn-share alt" id="btn-share-pay">共有する</button>
+    <section class="slip">
+      <div class="slip-head">
+        <div class="slip-title" id="pay-slip-title">給料支払明細書</div>
+        <div class="slip-period" id="pay-slip-period"></div>
       </div>
-      <button class="btn-ghost" id="btn-print-pay">明細を印刷・PDFにする</button>
-      <p class="hint" style="margin-top:10px">
-        あなたの明細だけが見られます。金額は打刻記録からの自動計算（概算）です。<br>
-        違っていたら神坂さんに教えてね。
-      </p>
-      <p class="hint" style="text-align:center;margin-top:6px">株式会社H&Kグループ</p>
+      <div class="slip-body">
+        <div class="slip-name-row">
+          <div class="slip-name"><span id="pay-staff-name"></span> 殿</div>
+          <div class="slip-shop" id="pay-slip-shop"></div>
+        </div>
+        <div class="slip-net">
+          <div>
+            <div class="label">差引支給額</div>
+            <div class="sub" id="pay-date-note"></div>
+          </div>
+          <div class="amt" id="pay-net">¥0</div>
+        </div>
+        <div class="slip-sec">勤怠</div>
+        <table class="pay-table" id="pay-attendance"></table>
+        <div class="slip-sec">支給</div>
+        <table class="pay-table" id="pay-earnings"></table>
+        <div class="slip-sec">控除</div>
+        <table class="pay-table" id="pay-deductions"></table>
+        <div class="slip-remarks">
+          <div class="r-title">備考</div>
+          <div id="pay-remarks"></div>
+        </div>
+        <div class="slip-foot">株式会社H&amp;Kグループ</div>
+      </div>
+    </section>
+    <div class="pay-actions">
+      <button class="btn-share" id="btn-copy-pay">明細をコピー</button>
+      <button class="btn-share alt" id="btn-share-pay">共有する</button>
     </div>
+    <button class="btn-ghost" id="btn-print-pay" style="width:100%;margin-top:10px">明細を印刷・PDFにする</button>
+    <p class="hint" style="margin-top:10px">
+      あなたの明細だけが見られます。金額は打刻記録からの自動計算（概算）です。<br>
+      違っていたら神坂さんに教えてね。
+    </p>
     </div>
-
     <!-- 社員（月給制）向け：明細内訳は出さず、辛麺屋の出勤手当だけを表示 -->
     <div id="pay-cross-area" style="display:none">
       <div class="pay-hero">
