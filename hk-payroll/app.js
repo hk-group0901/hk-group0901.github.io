@@ -1126,7 +1126,7 @@ ${slipsHTML}
 // 画面の明細と同じ内容をキャンバスに描いてPDFファイルにする。
 // 共有シート（LINE・メール等）でそのまま送れ、対応していない端末では
 // ダウンロードになる。送信先の選択と送信は本人が共有シートで行う。
-async function slipPdfBlob(o) {
+async function slipJpegBytes(o) {
 const W = 1240, H = 1754, M = 90, CW = W - M * 2;
 const rowCount = o.attendance.length + o.earnings.length + o.deductions.length + 2;
 const rowH = Math.min(54, Math.floor((H - 830) / Math.max(rowCount, 1)));
@@ -1188,32 +1188,48 @@ section("控除", o.deductions.map((i) => [i.label, fmtYen(i.amount)]), "控除�
 c.fillStyle = SUB; c.textAlign = "right"; c.font = `28px ${sans}`;
 c.fillText("株式会社H&Kグループ", M + CW - 36, H - 130);
 const jpeg = await new Promise((res) => cv.toBlob(res, "image/jpeg", 0.92));
-const img = new Uint8Array(await jpeg.arrayBuffer());
-// JPEGをそのまま貼った最小構成のPDF（A4 1ページ）を組み立てる
+return { bytes: new Uint8Array(await jpeg.arrayBuffer()), width: W, height: H };
+}
+// JPEG（1人1枚）をそのまま貼った最小構成のPDFを組み立てる。
+// images の枚数ぶんのページ（A4）になるので、全員分を1ファイルにまとめられる。
+function pdfBlobFromJpegs(images) {
 const enc = new TextEncoder();
 const parts = []; let len = 0; const offsets = [];
 const push = (u8) => { parts.push(u8); len += u8.length; };
-const pushStr = (s) => push(enc.encode(s));
+const pushStr = (t) => push(enc.encode(t));
+// オブジェクト番号: 1=Catalog, 2=Pages, 以降1人につき Page/Content/Image の3つ
+const pageObj = (i) => 3 + i * 3;
 pushStr("%PDF-1.4\n");
 const obj = (n, body) => { offsets[n] = len; pushStr(`${n} 0 obj\n`); if (typeof body === "string") pushStr(body); else push(body); pushStr("\nendobj\n"); };
 obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
-obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>");
-const content = "q 595 0 0 842 0 0 cm /Im1 Do Q";
-obj(4, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-offsets[5] = len;
-pushStr(`5 0 obj\n<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`);
-push(img);
+obj(2, `<< /Type /Pages /Kids [${images.map((_, i) => `${pageObj(i)} 0 R`).join(" ")}] /Count ${images.length} >>`);
+images.forEach((img, i) => {
+const content = `q 595 0 0 842 0 0 cm /Im${i + 1} Do Q`;
+obj(pageObj(i), `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im${i + 1} ${pageObj(i) + 2} 0 R >> >> /Contents ${pageObj(i) + 1} 0 R >>`);
+obj(pageObj(i) + 1, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+offsets[pageObj(i) + 2] = len;
+pushStr(`${pageObj(i) + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.bytes.length} >>\nstream\n`);
+push(img.bytes);
 pushStr("\nendstream\nendobj\n");
+});
+const total = 2 + images.length * 3;
 const xrefPos = len;
-let xref = "xref\n0 6\n0000000000 65535 f \n";
-for (let i = 1; i <= 5; i++) xref += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
-pushStr(xref + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`);
+let xref = `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+for (let i = 1; i <= total; i++) xref += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+pushStr(xref + `trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`);
 return new Blob(parts, { type: "application/pdf" });
 }
-async function shareSlipPdf(o, filename, text) {
+async function slipPdfBlob(o) {
+return pdfBlobFromJpegs([await slipJpegBytes(o)]);
+}
+// 全員分（明細オブジェクトの配列）を1人1ページの1つのPDFにする
+async function slipsPdfBlob(list) {
+const images = [];
+for (const o of list) images.push(await slipJpegBytes(o));
+return pdfBlobFromJpegs(images);
+}
+async function sharePdfBlob(blob, filename, text) {
 try {
-const blob = await slipPdfBlob(o);
 const file = new File([blob], filename, { type: "application/pdf" });
 if (navigator.canShare && navigator.canShare({ files: [file] })) {
 await navigator.share({ files: [file], title: "給料支払明細書", text: text || "" });
@@ -1228,6 +1244,27 @@ toast("明細書PDFをダウンロードしました");
 } catch (e) {
 if (e && e.name === "AbortError") return; // 共有シートのキャンセル
 toast("PDFを作成できませんでした");
+}
+}
+async function shareSlipPdf(o, filename, text) {
+try {
+await sharePdfBlob(await slipPdfBlob(o), filename, text);
+} catch (e) {
+toast("PDFを作成できませんでした");
+}
+}
+// 全員分の明細書PDFを1ファイルで共有する（税理士送付用）。
+// 生成に少し時間がかかるので、ボタンは処理中は押せないようにする。
+async function shareAllSlipsPdf(list, filename, text, btn) {
+if (!list.length) { toast("この月の計算データがありません"); return; }
+const label = btn ? btn.textContent : "";
+if (btn) { btn.disabled = true; btn.textContent = `明細書PDFを作成中…（全${list.length}名分）`; }
+try {
+await sharePdfBlob(await slipsPdfBlob(list), filename, text);
+} catch (e) {
+toast("PDFを作成できませんでした");
+} finally {
+if (btn) { btn.disabled = false; btn.textContent = label; }
 }
 }
 // CSV・コピー・印刷で使う警告テキスト（例：⚠退勤なし2日／⚠時刻異常1日）
@@ -1470,6 +1507,13 @@ catch (e) { toast("共有できませんでした");}
 $("btn-printall").addEventListener("click", () => {
 if (!payrolls.length) { toast("先に給与一覧を表示してね"); return; }
 printAllCalcSlips();
+});
+$("btn-all-pdf").addEventListener("click", (e) => {
+const list = actualPayrolls();
+if (!list.length) { toast("この月の計算データがありません"); return; }
+shareAllSlipsPdf(list.map(({ staff: st, p }) => slipObjFor(st, p)),
+`給料支払明細書_${view.y}年${view.m + 1}月分_全員分.pdf`,
+`${view.y}年${view.m + 1}月分の給与明細（全${list.length}名分）です。`, e.currentTarget);
 });
 
 // ---------- 税理士へのメール送付 ----------
@@ -2084,6 +2128,12 @@ w.document.write(slipPrintDoc("給料支払明細書まとめ", histRows.map(sli
 w.document.close();
 }
 $("btn-hist-printall").addEventListener("click", printAllHistSlips);
+$("btn-hist-all-pdf").addEventListener("click", (e) => {
+if (!histRows.length) { toast("この月の実績がありません"); return; }
+shareAllSlipsPdf(histRows.map((r) => slipObjHist(r)),
+`給料支払明細書_${hist.y}年${hist.m + 1}月分_全員分.pdf`,
+`${hist.y}年${hist.m + 1}月分の給与明細（全${histRows.length}名分）です。`, e.currentTarget);
+});
 
 // ============================================================
 // スタッフ設定（プロフィール＋給与設定）
