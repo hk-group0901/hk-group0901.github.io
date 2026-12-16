@@ -605,3 +605,32 @@ body { background: #ECECEC; }
 /* 年区切り */
 .year-label { font-size: 1rem; font-weight: 900; margin: 16px 0 8px; padding-left: 10px; border-left: 5px solid #111; }
 .year-sum { background: var(--hatch-widget-surface-muted, #f2f2f2); border-radius: 10px; padding: 10px 8px; margin: 6px 0 4px; font-weight: 700; }
+
+/* ---------- 給与明細 A案（会社らしい表形式・2026-12-16採用） ---------- */
+.slip { background: #fff; border: 1px solid #93A3B8; color: #1D2A3A; margin-bottom: 16px; overflow: hidden; }
+.slip-head { background: #1A2E4A; color: #fff; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 16px 18px; }
+.slip-title { font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif; font-size: 1.35rem; font-weight: 700; letter-spacing: .04em; }
+.slip-period { font-size: .95rem; color: #D7E0EC; white-space: nowrap; }
+.slip-body { padding: 16px 18px 18px; }
+.slip-name-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; border-bottom: 2px solid #1A2E4A; padding-bottom: 8px; }
+.slip-name { font-size: 1.25rem; font-weight: 900; }
+.slip-shop { font-size: .85rem; color: #66788E; text-align: right; }
+.slip-net { border: 1.5px solid #1A2E4A; background: #EDF1F7; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; margin: 14px 0 4px; }
+.slip-net .label { font-weight: 900; color: #1A2E4A; }
+.slip-net .sub { font-size: .8rem; color: #66788E; }
+.slip-net .amt { font-size: 1.9rem; font-weight: 900; color: #1A2E4A; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.slip-sec { background: #1A2E4A; color: #fff; font-weight: 800; letter-spacing: .35em; padding: 5px 10px; margin: 16px 0 0; font-size: .95rem; }
+.slip .pay-table { width: 100%; border-collapse: collapse; }
+.slip .pay-table td { border: 1px solid #C2CDD9; padding: 6px 10px; font-size: .95rem; border-bottom: 1px solid #C2CDD9; }
+.slip .pay-table td:first-child { width: 55%; }
+.slip .pay-table td.num { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.slip .pay-table tr.total td { background: #EDF1F7; color: #1A2E4A; font-weight: 900; border-top: 1px solid #C2CDD9; }
+.slip-remarks { margin-top: 16px; font-size: .88rem; color: #44566C; }
+.slip-remarks .r-title { font-weight: 900; color: #1A2E4A; margin-bottom: 2px; }
+.slip-foot { text-align: right; color: #66788E; font-size: .85rem; margin-top: 18px; }
+@media (max-width: 480px) {
+  .slip-net .amt { font-size: 1.5rem; }
+  .slip-title { font-size: 1.12rem; }
+  .slip-body { padding: 14px 12px 16px; }
+  .slip-head { padding: 14px 12px; }
+}

@@ -1065,6 +1065,65 @@ const entries = Object.entries(obj || {});
 if (shopGroup(shop) !== "kara") return entries;
 return entries.filter(([k, v]) => v !== 0 || k === "基本給" || k === "所得税");
 }
+
+// ---------- 給与明細 A案（会社らしい表形式）の共通HTML ----------
+// 画面表示（styles.css の .slip 系）と印刷・PDF（SLIP_PRINT_CSS）で
+// 同じHTMLを使う。remarks は表示用に整えた行の配列（必要な箇所は呼び出し側で esc 済み）。
+function slipHTML(o) {
+const rows = (arr) => arr.map(([l, v]) => `<tr><td>${esc(l)}</td><td class="num">${esc(v)}</td></tr>`).join("");
+const items = (arr, totalLabel, total) =>
+arr.map((i) => `<tr><td>${esc(i.label)}</td><td class="num">${fmtYen(i.amount)}</td></tr>`).join("") +
+`<tr class="total"><td>${totalLabel}</td><td class="num">${fmtYen(total)}</td></tr>`;
+return `<section class="slip">
+<div class="slip-head"><div class="slip-title">給料支払明細書</div><div class="slip-period">${esc(o.periodLabel)}</div></div>
+<div class="slip-body">
+<div class="slip-name-row"><div class="slip-name">${esc(o.name)} 殿</div><div class="slip-shop">${esc(o.shop || "")}</div></div>
+<div class="slip-net"><div><div class="label">${esc(o.netLabel || "差引支給額")}</div>${o.payDateLabel? `<div class="sub">${esc(o.payDateLabel)}</div>`: ""}</div><div class="amt">${fmtYen(o.net)}</div></div>
+<div class="slip-sec">勤怠</div>
+<table class="pay-table">${rows(o.attendance)}</table>
+<div class="slip-sec">支給</div>
+<table class="pay-table">${items(o.earnings, "支給合計", o.gross)}</table>
+<div class="slip-sec">控除</div>
+<table class="pay-table">${items(o.deductions, "控除合計", o.dedTotal)}</table>
+${o.remarks && o.remarks.length? `<div class="slip-remarks"><div class="r-title">備考</div>${o.remarks.join("<br>")}</div>`: ""}
+<div class="slip-foot">株式会社H&amp;Kグループ</div>
+</div>
+</section>`;
+}
+const SLIP_PRINT_CSS = `
+@page{size:A4 portrait;margin:14mm}
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact;box-sizing:border-box}
+body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#1D2A3A;font-size:13px;margin:0}
+.slip{border:1px solid #93A3B8;page-break-after:always}
+.slip:last-child{page-break-after:auto}
+.slip-head{background:#1A2E4A;color:#fff;display:flex;justify-content:space-between;align-items:baseline;padding:16px 18px}
+.slip-title{font-family:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif;font-size:22px;font-weight:700;letter-spacing:.04em}
+.slip-period{font-size:14px;color:#D7E0EC}
+.slip-body{padding:16px 18px 18px}
+.slip-name-row{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #1A2E4A;padding-bottom:8px}
+.slip-name{font-size:19px;font-weight:900}
+.slip-shop{font-size:12px;color:#66788E}
+.slip-net{border:1.5px solid #1A2E4A;background:#EDF1F7;display:flex;justify-content:space-between;align-items:center;padding:12px 14px;margin:14px 0 4px}
+.slip-net .label{font-weight:900;color:#1A2E4A}
+.slip-net .sub{font-size:11px;color:#66788E}
+.slip-net .amt{font-size:30px;font-weight:900;color:#1A2E4A}
+.slip-sec{background:#1A2E4A;color:#fff;font-weight:800;letter-spacing:.35em;padding:5px 10px;margin:16px 0 0;font-size:13px}
+.pay-table{width:100%;border-collapse:collapse}
+.pay-table td{border:1px solid #C2CDD9;padding:6px 10px}
+.pay-table td:first-child{width:55%}
+.pay-table td.num{text-align:right}
+.pay-table tr.total td{background:#EDF1F7;color:#1A2E4A;font-weight:900}
+.slip-remarks{margin-top:16px;font-size:12px;color:#44566C}
+.slip-remarks .r-title{font-weight:900;color:#1A2E4A;margin-bottom:2px}
+.slip-foot{text-align:right;color:#66788E;font-size:12px;margin-top:18px}
+`;
+function slipPrintDoc(title, slipsHTML) {
+return `<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
+<title>${esc(title)}</title><style>${SLIP_PRINT_CSS}</style></head><body>
+${slipsHTML}
+<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
+</body></html>`;
+}
 // CSV・コピー・印刷で使う警告テキスト（例：⚠退勤なし2日／⚠時刻異常1日）
 function warnTextFor(p) {
 const w = [];
@@ -1098,36 +1157,23 @@ const others = (s.other_allowances || []).map((o, i) =>
 <input type="number" data-other-amount="${i}" value="${o.amount}" min="0" step="1" inputmode="numeric" placeholder="金額">
 <button type="button" class="btn-mini danger" data-other-del="${i}">削除</button>
 </div>`).join("");
-$("pay-detail").innerHTML = `
-<div class="card" style="text-align:center">
-<div style="font-size:1.2rem;font-weight:900">給料支払明細書（${view.y}年${view.m + 1}月分）${est? "（概算）": ""}</div>
-<div style="font-size:1.05rem;font-weight:800;margin-top:4px">${esc(s.name)} 殿</div>
-</div>
-<div class="pay-hero">
-<div class="label">差引支給額（お給料）${est? "・概算": ""}</div>
-<div class="amount">${fmtYen(p.net)}</div>
-<div class="hint">支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
-</div>
-<div class="card"><h2>勤怠</h2><table class="pay-table">
-${row("労働期間", p.period) + row("労働日数", `${p.days}日`) + row("労働時間", fmtHM(p.workMin)) + row("所定時間外労働", fmtHM(p.otMin + p.weekOtMin))}
-</table></div>
-<div class="card"><h2>支給額</h2><table class="pay-table">
-${visibleSlipItems(s.shop_name, p.earnings).map((e) => row(e.label, fmtYen(e.amount))).join("")}
-<tr class="total"><td>支給合計</td><td class="num">${fmtYen(p.gross)}</td></tr>
-</table></div>
-<div class="card"><h2>控除額</h2><table class="pay-table">
-${visibleSlipItems(s.shop_name, p.deductions).map((dd) => row(dd.label, fmtYen(dd.amount))).join("")}
-<tr class="total"><td>控除合計</td><td class="num">${fmtYen(p.dedTotal)}</td></tr>
-</table></div>
-<div class="card"><h2>備考</h2>
-<div class="hint">${remarksFor(s, p).join("<br>")}</div>
+$("pay-detail").innerHTML = slipHTML({
+periodLabel: `${view.y}年${view.m + 1}月分${est? "（概算）": ""}`,
+name: s.name,
+shop: s.shop_name || "辛麺屋 物語 中町本店",
+net: p.net,
+netLabel: est? "差引支給額（概算）": "差引支給額",
+payDateLabel: `支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日`,
+attendance: [["労働期間", p.period], ["労働日数", `${p.days}日`], ["労働時間", fmtHM(p.workMin)], ["所定時間外労働", fmtHM(p.otMin + p.weekOtMin)]],
+earnings: visibleSlipItems(s.shop_name, p.earnings), gross: p.gross,
+deductions: visibleSlipItems(s.shop_name, p.deductions), dedTotal: p.dedTotal,
+remarks: remarksFor(s, p).slice(1)
+}) + `
 ${est? `<p class="hint" style="text-align:center">概算のため、コピー・共有・印刷はできません（打刻が入ると実績の明細になります）</p>`: `<div class="pay-actions">
 <button class="btn-share" id="d-copy" type="button">明細をコピー</button>
 <button class="btn-share alt" id="d-share" type="button">共有する</button>
 </div>
-<button class="btn-ghost" id="d-print" type="button">明細を印刷・PDFにする</button>`}
-<p class="hint" style="text-align:center;margin-top:10px">株式会社H&Kグループ</p>
-</div>
+<button class="btn-ghost" id="d-print" type="button" style="width:100%;margin-top:10px">明細を印刷・PDFにする</button>`}
 <div class="card"><h2>調整項目の入力（${esc(s.name)}）</h2>
 ${shopGroup(s.shop_name) === "kara"? "": `<div class="field">
 <label for="adj-drink">ドリンクバック（円）</label>
@@ -1237,42 +1283,17 @@ return L.join("\n");
 function printPayslip(s, p) {
 const w = window.open("", "_blank");
 if (!w) { toast("ポップアップがブロックされました"); return;}
-const trs = (items, totalLabel, total) =>
-items.map((i) => `<tr><td>${esc(i.label)}</td><td class="num">${fmtYen(i.amount)}</td></tr>`).join("") +
-`<tr class="total"><td>${totalLabel}</td><td class="num">${fmtYen(total)}</td></tr>`;
-w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
-<title>給料支払明細書</title><style>
-@page{size:A4 portrait;margin:14mm}
-body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#222;font-size:13px}
-h1{font-size:19px;text-align:center;margin:0 0 4px}
-.name{font-size:15px;font-weight:700;margin:10px 0}
-table{width:100%;border-collapse:collapse;margin:8px 0 14px}
-th,td{border:1px solid #888;padding:5px 8px}
-th{background:#F7F2EC;text-align:left}
-td.num{text-align:right}
-tr.total td{font-weight:800;background:#F7F2EC}
-h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8px}
-.net{text-align:center;border:2px solid #222;padding:12px;margin:16px 0}
-.net .amt{font-size:26px;font-weight:900}
-.foot{text-align:right;margin-top:24px;font-weight:700}
-</style></head><body>
-<h1>給料支払明細書（${view.y}年${view.m + 1}月分）</h1>
-<div class="name">${esc(s.name)} 殿</div>
-<h2>勤怠</h2>
-<table>
-<tr><th>労働期間</th><td>${p.period}</td><th>労働日数</th><td>${p.days}日</td></tr>
-<tr><th>労働時間</th><td>${fmtHM(p.workMin)}</td><th>所定時間外労働</th><td>${fmtHM(p.otMin + p.weekOtMin)}</td></tr>
-</table>
-<h2>支給額</h2>
-<table>${trs(visibleSlipItems(s.shop_name, p.earnings), "支給合計", p.gross)}</table>
-<h2>控除額</h2>
-<table>${trs(visibleSlipItems(s.shop_name, p.deductions), "控除合計", p.dedTotal)}</table>
-<div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
-<div>支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
-<div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
-<div class="foot">株式会社H&Kグループ</div>
-<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
-</body></html>`);
+w.document.write(slipPrintDoc("給料支払明細書", slipHTML({
+periodLabel: `${view.y}年${view.m + 1}月分`,
+name: s.name,
+shop: s.shop_name || "辛麺屋 物語 中町本店",
+net: p.net,
+payDateLabel: `支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日`,
+attendance: [["労働期間", p.period], ["労働日数", `${p.days}日`], ["労働時間", fmtHM(p.workMin)], ["所定時間外労働", fmtHM(p.otMin + p.weekOtMin)]],
+earnings: visibleSlipItems(s.shop_name, p.earnings), gross: p.gross,
+deductions: visibleSlipItems(s.shop_name, p.deductions), dedTotal: p.dedTotal,
+remarks: remarksFor(s, p).slice(1)
+})));
 w.document.close();
 }
 
@@ -1430,42 +1451,18 @@ return L.join("\n");
 function printHistSlip(r) {
 const w = window.open("", "_blank");
 if (!w) { toast("ポップアップがブロックされました"); return; }
-const trs = (obj, totalLabel, total) =>
-visibleHistEntries(r.shop, obj).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtYen(v)}</td></tr>`).join("") +
-`<tr class="total"><td>${totalLabel}</td><td class="num">${fmtYen(total)}</td></tr>`;
 const lastDay = new Date(hist.y, hist.m + 1, 0).getDate();
-w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
-<title>給料支払明細書</title><style>
-@page{size:A4 portrait;margin:14mm}
-body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#222;font-size:13px}
-h1{font-size:19px;text-align:center;margin:0 0 4px}
-.name{font-size:15px;font-weight:700;margin:10px 0}
-table{width:100%;border-collapse:collapse;margin:8px 0 14px}
-th,td{border:1px solid #888;padding:5px 8px}
-th{background:#F2F2F2;text-align:left}
-td.num{text-align:right}
-tr.total td{font-weight:800;background:#F2F2F2}
-h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #111;padding-left:8px}
-.net{text-align:center;border:2px solid #222;padding:12px;margin:16px 0}
-.net .amt{font-size:26px;font-weight:900}
-.foot{text-align:right;margin-top:24px;font-weight:700}
-</style></head><body>
-<h1>給料支払明細書（${hist.y}年${hist.m + 1}月分）</h1>
-<div class="name">${esc(r.name)} 殿</div>
-<h2>勤怠</h2>
-<table>
-<tr><th>労働期間</th><td>${hist.y}年${hist.m + 1}月1日 ～ ${hist.y}年${hist.m + 1}月${lastDay}日</td><th>労働日数</th><td>${r.days == null? "―": `${r.days}日`}</td></tr>
-<tr><th>労働時間</th><td>${r.work_min == null? "―": fmtHM(r.work_min)}</td><th>所定時間外労働</th><td>${r.ot_min == null? "―": fmtHM(r.ot_min)}</td></tr>
-</table>
-<h2>支給額</h2>
-<table>${trs(r.pay, "支給合計", r.gross)}</table>
-<h2>控除額</h2>
-<table>${trs(r.ded, "控除合計", r.ded_total)}</table>
-<div class="net">差引支給額　<span class="amt">${fmtYen(r.net)}</span></div>
-<div>備考：所属 ${esc(r.shop || "―")}${r.note? `／${esc(r.note)}`: ""}</div>
-<div class="foot">株式会社H&Kグループ</div>
-<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
-</body></html>`);
+const toItems = (obj) => visibleHistEntries(r.shop, obj).map(([k, v]) => ({ label: k, amount: v }));
+w.document.write(slipPrintDoc("給料支払明細書", slipHTML({
+periodLabel: `${hist.y}年${hist.m + 1}月分（実績）`,
+name: r.name,
+shop: r.shop || "",
+net: r.net,
+attendance: [["労働期間", `${hist.y}年${hist.m + 1}月1日〜${hist.m + 1}月${lastDay}日`], ["労働日数", r.days == null? "―": `${r.days}日`], ["労働時間", r.work_min == null? "―": fmtHM(r.work_min)], ["所定時間外労働", r.ot_min == null? "―": fmtHM(r.ot_min)]],
+earnings: toItems(r.pay), gross: r.gross,
+deductions: toItems(r.ded), dedTotal: r.ded_total,
+remarks: r.note? [esc(r.note)]: []
+})));
 w.document.close();
 }
 async function shareText(title, text) {
@@ -1525,30 +1522,18 @@ const r = histRows[idx];
 if (!r) return;
 const row = (label, val) => `<tr><td>${esc(label)}</td><td class="num">${esc(val)}</td></tr>`;
 const items = (obj) => visibleHistEntries(r.shop, obj).map(([k, v]) => row(k, fmtYen(v))).join("");
-$("hist-detail").innerHTML = `
-<div class="card">
-<div style="text-align:center">
-<div style="font-size:1.2rem;font-weight:900">給料支払明細書（${hist.y}年${hist.m + 1}月分・実績）</div>
-<div style="font-size:1.05rem;font-weight:800;margin-top:4px">${esc(r.name)} 殿</div>
-<div style="font-size:1.3rem;font-weight:900;margin-top:8px">差引支給額 ${fmtYen(r.net)}</div>
-</div>
-<h2 style="margin-top:16px">勤怠</h2>
-<table class="pay-table">
-${row("労働日数", r.days == null? "―": `${r.days}日`)}
-${row("労働時間", r.work_min == null? "―": fmtHM(r.work_min))}
-${row("所定時間外労働", r.ot_min == null? "―": fmtHM(r.ot_min))}
-</table>
-<h2 style="margin-top:16px">支給額</h2>
-<table class="pay-table">
-${items(r.pay)}
-<tr class="total"><td>支給合計</td><td class="num">${fmtYen(r.gross)}</td></tr>
-</table>
-<h2 style="margin-top:16px">控除額</h2>
-<table class="pay-table">
-${items(r.ded)}
-<tr class="total"><td>控除合計</td><td class="num">${fmtYen(r.ded_total)}</td></tr>
-</table>
-${r.note? `<p class="hint" style="margin-top:10px">備考：${esc(r.note)}</p>`: ""}
+const lastDay = new Date(hist.y, hist.m + 1, 0).getDate();
+const toItems = (obj) => visibleHistEntries(r.shop, obj).map(([k, v]) => ({ label: k, amount: v }));
+$("hist-detail").innerHTML = slipHTML({
+periodLabel: `${hist.y}年${hist.m + 1}月分（実績）`,
+name: r.name,
+shop: r.shop || "",
+net: r.net,
+attendance: [["労働期間", `${hist.y}年${hist.m + 1}月1日〜${hist.m + 1}月${lastDay}日`], ["労働日数", r.days == null? "―": `${r.days}日`], ["労働時間", r.work_min == null? "―": fmtHM(r.work_min)], ["所定時間外労働", r.ot_min == null? "―": fmtHM(r.ot_min)]],
+earnings: toItems(r.pay), gross: r.gross,
+deductions: toItems(r.ded), dedTotal: r.ded_total,
+remarks: r.note? [esc(r.note)]: []
+}) + `
 <div class="pay-actions">
 <button class="btn-share" id="hist-copy" type="button">明細をコピー</button>
 <button class="btn-share alt" id="hist-share" type="button">共有する</button>
@@ -1558,8 +1543,7 @@ ${r.note? `<p class="hint" style="margin-top:10px">備考：${esc(r.note)}</p>`:
 <button class="btn-share" id="hist-edit" type="button">編集する</button>
 <button class="btn-share alt" id="hist-del" type="button">削除する</button>
 </div>
-<button class="btn-ghost" id="hist-close" type="button" style="width:100%;margin-top:12px">閉じる</button>
-</div>`;
+<button class="btn-ghost" id="hist-close" type="button" style="width:100%;margin-top:12px">閉じる</button>`;
 $("hist-close").addEventListener("click", () => { $("hist-detail").innerHTML = ""; });
 $("hist-copy").addEventListener("click", async () => {
 try { await navigator.clipboard.writeText(histTextFor(r)); toast("明細をコピーしました"); }
@@ -1869,47 +1853,18 @@ function printAllCalcSlips() {
 if (!actualPayrolls().length) { toast("この月の計算データがありません"); return; }
 const w = window.open("", "_blank");
 if (!w) { toast("ポップアップがブロックされました"); return; }
-const trs = (items, totalLabel, total) =>
-items.map((i) => `<tr><td>${esc(i.label)}</td><td class="num">${fmtYen(i.amount)}</td></tr>`).join("") +
-`<tr class="total"><td>${totalLabel}</td><td class="num">${fmtYen(total)}</td></tr>`;
-const slip = ({ staff: s, p }) => `<section>
-<h1>給料支払明細書（${view.y}年${view.m + 1}月分）</h1>
-<div class="name">${esc(s.name)} 殿</div>
-<h2>勤怠</h2>
-<table>
-<tr><th>労働期間</th><td>${p.period}</td><th>労働日数</th><td>${p.days}日</td></tr>
-<tr><th>労働時間</th><td>${fmtHM(p.workMin)}</td><th>所定時間外労働</th><td>${fmtHM(p.otMin + p.weekOtMin)}</td></tr>
-</table>
-<h2>支給額</h2>
-<table>${trs(visibleSlipItems(s.shop_name, p.earnings), "支給合計", p.gross)}</table>
-<h2>控除額</h2>
-<table>${trs(visibleSlipItems(s.shop_name, p.deductions), "控除合計", p.dedTotal)}</table>
-<div class="net">差引支給額　<span class="amt">${fmtYen(p.net)}</span></div>
-<div>支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日</div>
-<div>備考：所属店舗 ${esc(s.shop_name || "辛麺屋 物語 中町本店")}／所得税・社会保険料は概算です${warnTextFor(p)? `／${esc(warnTextFor(p))}`: ""}</div>
-<div class="foot">株式会社H&Kグループ</div>
-</section>`;
-w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
-<title>給料支払明細書（全員分）</title><style>
-@page{size:A4 portrait;margin:14mm}
-body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#222;font-size:13px}
-section{page-break-after:always}
-section:last-child{page-break-after:auto}
-h1{font-size:19px;text-align:center;margin:0 0 4px}
-.name{font-size:15px;font-weight:700;margin:10px 0}
-table{width:100%;border-collapse:collapse;margin:8px 0 14px}
-th,td{border:1px solid #888;padding:5px 8px}
-th{background:#F7F2EC;text-align:left}
-td.num{text-align:right}
-tr.total td{font-weight:800;background:#F7F2EC}
-h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #D94036;padding-left:8px}
-.net{text-align:center;border:2px solid #222;padding:12px;margin:16px 0}
-.net .amt{font-size:26px;font-weight:900}
-.foot{text-align:right;margin-top:24px;font-weight:700}
-</style></head><body>
-${actualPayrolls().map(slip).join("")}
-<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
-</body></html>`);
+const slip = ({ staff: s, p }) => slipHTML({
+periodLabel: `${view.y}年${view.m + 1}月分`,
+name: s.name,
+shop: s.shop_name || "辛麺屋 物語 中町本店",
+net: p.net,
+payDateLabel: `支払予定日：${payDateOf(view.y, view.m)[0]}年${payDateOf(view.y, view.m)[1] + 1}月${PR.payDay}日`,
+attendance: [["労働期間", p.period], ["労働日数", `${p.days}日`], ["労働時間", fmtHM(p.workMin)], ["所定時間外労働", fmtHM(p.otMin + p.weekOtMin)]],
+earnings: visibleSlipItems(s.shop_name, p.earnings), gross: p.gross,
+deductions: visibleSlipItems(s.shop_name, p.deductions), dedTotal: p.dedTotal,
+remarks: remarksFor(s, p).slice(1)
+});
+w.document.write(slipPrintDoc("給料支払明細書（全員分）", actualPayrolls().map(slip).join("")));
 w.document.close();
 }
 function renderSlipMonths() {
@@ -1952,42 +1907,21 @@ function printAllHistSlips() {
 if (!histRows.length) { toast("この月の実績がありません"); return; }
 const w = window.open("", "_blank");
 if (!w) { toast("ポップアップがブロックされました"); return; }
+const lastDay = new Date(hist.y, hist.m + 1, 0).getDate();
 const slip = (r) => {
-const trs = (obj, tl, t) => visibleHistEntries(r.shop, obj).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtYen(v)}</td></tr>`).join("") + `<tr class="total"><td>${tl}</td><td class="num">${fmtYen(t)}</td></tr>`;
-return `<section>
-<h1>給料支払明細書（${hist.y}年${hist.m + 1}月分）</h1>
-<div class="name">${esc(r.name)} 殿</div>
-<table>
-<tr><th>労働日数</th><td>${r.days == null? "―": `${r.days}日`}</td><th>労働時間</th><td>${r.work_min == null? "―": fmtHM(r.work_min)}</td><th>所定時間外</th><td>${r.ot_min == null? "―": fmtHM(r.ot_min)}</td></tr>
-</table>
-<h2>支給額</h2><table>${trs(r.pay, "支給合計", r.gross)}</table>
-<h2>控除額</h2><table>${trs(r.ded, "控除合計", r.ded_total)}</table>
-<div class="net">差引支給額　<span class="amt">${fmtYen(r.net)}</span></div>
-<div>備考：所属 ${esc(r.shop || "―")}${r.note? `／${esc(r.note)}`: ""}</div>
-<div class="foot">株式会社H&Kグループ</div>
-</section>`;
+const toItems = (obj) => visibleHistEntries(r.shop, obj).map(([k, v]) => ({ label: k, amount: v }));
+return slipHTML({
+periodLabel: `${hist.y}年${hist.m + 1}月分（実績）`,
+name: r.name,
+shop: r.shop || "",
+net: r.net,
+attendance: [["労働期間", `${hist.y}年${hist.m + 1}月1日〜${hist.m + 1}月${lastDay}日`], ["労働日数", r.days == null? "―": `${r.days}日`], ["労働時間", r.work_min == null? "―": fmtHM(r.work_min)], ["所定時間外労働", r.ot_min == null? "―": fmtHM(r.ot_min)]],
+earnings: toItems(r.pay), gross: r.gross,
+deductions: toItems(r.ded), dedTotal: r.ded_total,
+remarks: r.note? [esc(r.note)]: []
+});
 };
-w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
-<title>給料支払明細書まとめ</title><style>
-@page{size:A4 portrait;margin:14mm}
-body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#222;font-size:13px}
-section{page-break-after:always}
-section:last-child{page-break-after:auto}
-h1{font-size:19px;text-align:center;margin:0 0 4px}
-.name{font-size:15px;font-weight:700;margin:10px 0}
-table{width:100%;border-collapse:collapse;margin:8px 0 14px}
-th,td{border:1px solid #888;padding:5px 8px}
-th{background:#F2F2F2;text-align:left}
-td.num{text-align:right}
-tr.total td{font-weight:800;background:#F2F2F2}
-h2{font-size:14px;margin:14px 0 4px;border-left:5px solid #111;padding-left:8px}
-.net{text-align:center;border:2px solid #222;padding:12px;margin:16px 0}
-.net .amt{font-size:26px;font-weight:900}
-.foot{text-align:right;margin-top:24px;font-weight:700}
-</style></head><body>
-${histRows.map(slip).join("")}
-<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>
-</body></html>`);
+w.document.write(slipPrintDoc("給料支払明細書まとめ", histRows.map(slip).join("")));
 w.document.close();
 }
 $("btn-hist-printall").addEventListener("click", printAllHistSlips);
