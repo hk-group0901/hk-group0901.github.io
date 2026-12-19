@@ -307,7 +307,7 @@ jobs:
               type: "info",
               title: "年越し辛麺の予約が入りました",
               body:
-                `${r.name} 様／12月30日 ${r.pickup_slot} 受取\n` +
+                `${r.name} 様／12月31日 ${r.pickup_slot} 受取\n` +
                 `${r.flavor}（${r.spice}辛）× ${r.qty}／麺：${r.noodle}／${r.size}` +
                 tops + memo +
                 `\n合計 ¥${Number(r.total).toLocaleString()}\n` +
