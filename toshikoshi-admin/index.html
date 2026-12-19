@@ -49,6 +49,21 @@ button.small{ padding:7px 12px; font-size:13px;}
 .tops{ display:flex; flex-wrap:wrap; gap:8px;}
 .tops label{ display:inline-block; background:#26262b; border:1px solid var(--line); color:var(--txt); border-radius:999px; padding:8px 13px; font-size:14px; margin:0; cursor:pointer;}
 .tops input{ display:none;}.tops label.on{ background:var(--gold); color:#1a1a1a; border-color:var(--gold); font-weight:700;}
+.group{ border:1.5px solid #4a3f1a; border-radius:12px; padding:12px; margin-bottom:12px; background:#1a1710;}
+.group .gtop{ display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;}
+.group .gname{ font-weight:800; font-size:17px;}
+.group .gtel{ color:var(--sub); font-size:13px;}
+.group .gsum{ font-size:14px; margin-top:6px; line-height:1.8;}
+.group .gtotal{ font-weight:800; color:var(--gold); font-size:18px;}
+.group .gops{ margin:10px 0 4px; display:flex; gap:6px; flex-wrap:wrap;}
+.group .gops button{ background:var(--red);}
+.group .gops button.ghost{ background:#333;}
+.detail{ border-top:1px solid var(--line); padding:9px 0 4px; margin-top:8px;}
+.detail .dtop{ display:flex; justify-content:space-between; gap:8px;}
+.detail .dbody{ font-size:13px; line-height:1.7; margin-top:2px;}
+.detail .damt{ font-weight:800; color:var(--gold);}
+.detail .ops{ margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;}
+.detail.cancelled{ opacity:.45;}
 .fprice{ font-size:15px; margin:10px 0;}.fprice b{ color:var(--gold); font-size:19px;}
 </style>
 </head>
@@ -200,7 +215,8 @@ var head = document.createElement("div");
 head.className = "slothead";
 head.innerHTML = '<span class="t">12月31日 ' + esc(slot) + '</span><span class="s">' + act.length + '件・' + act.reduce(function(s,x){ return s+x.qty;},0) + '個・' + yen(act.reduce(function(s,x){ return s+x.total;},0)) + '</span>';
 list.appendChild(head);
-inSlot.forEach(function(x){ list.appendChild(resCard(x));});
+var groups = groupRows(inSlot);
+groups.forEach(function(g){ list.appendChild(groupCard(g, slot));});
 });
 }
 
@@ -209,17 +225,61 @@ var cls = st === "未確定"? "st-pending": st === "確定"? "st-confirmed": st 
 return '<span class="chip ' + cls + '">' + esc(st) + '</span>';
 }
 
+function normName(n){ return String(n == null? "": n).replace(/[\s　]+/g, "");}
+function normTel(t){ return String(t == null? "": t).replace(/\D/g, "");}
+function groupRows(list){
+var map = {}, order = [];
+list.forEach(function(x){
+var tel = normTel(x.tel);
+var key = tel? normName(x.name) + "|" + tel: "single|" + x.id;
+if(!map[key]){ map[key] = { name: x.name, tel: x.tel, rows: []}; order.push(map[key]);}
+map[key].rows.push(x);
+});
+return order;
+}
+function groupCard(g, slot){
+var div = document.createElement("div");
+div.className = "group";
+var alive = g.rows.filter(function(x){ return x.status !== "キャンセル";});
+var cancelled = g.rows.filter(function(x){ return x.status === "キャンセル";});
+var total = alive.reduce(function(s2,x){ return s2 + x.total;}, 0);
+var qty = alive.reduce(function(s2,x){ return s2 + x.qty;}, 0);
+var counts = {};
+g.rows.forEach(function(x){ counts[x.status] = (counts[x.status] || 0) + 1;});
+var chips = Object.keys(counts).map(function(st){ return stChip(st) + " " + counts[st] + "件";}).join("　");
+div.innerHTML =
+'<div class="gtop"><span class="gname">' + esc(g.name) + ' 様</span><span>' + chips + '</span></div>' +
+'<div class="gtel">' + esc(g.tel) + '｜12月31日 ' + esc(slot) + ' 受け取り</div>' +
+'<div class="gsum">明細 ' + g.rows.length + '件・合計 ' + qty + '個　<span class="gtotal">' + yen(total) + '</span>' +
+(cancelled.length? '（キャンセル ' + cancelled.length + '件・' + yen(cancelled.reduce(function(s2,x){ return s2+x.total;},0)) + ' は含みません）': '') + '</div>';
+var gops = document.createElement("div");
+gops.className = "gops";
+[["確定", "まとめて確定にする"], ["受取済み", "まとめて受取済みにする"], ["キャンセル", "まとめてキャンセルにする"]].forEach(function(pair){
+var targets = g.rows.filter(function(x){ return x.status !== pair[0];});
+if(!targets.length) return;
+var b = document.createElement("button");
+b.className = pair[0] === "確定"? "small": "ghost small";
+b.textContent = pair[1];
+b.addEventListener("click", function(){
+if(!confirm(g.name + " 様の明細 " + targets.length + "件を「" + pair[0] + "」にします。よろしいですか？")) return;
+setGroupStatus(targets.map(function(x){ return x.id;}), pair[0]);
+});
+gops.appendChild(b);
+});
+div.appendChild(gops);
+g.rows.forEach(function(x){ div.appendChild(resCard(x));});
+return div;
+}
+
 function resCard(x){
 var div = document.createElement("div");
-div.className = "res" + (x.status === "キャンセル"? " cancelled": "");
+div.className = "detail" + (x.status === "キャンセル"? " cancelled": "");
 var tops = x.tops && x.tops!== "なし"? "／トッピング：" + esc(x.tops): "";
 var memo = x.memo? '<br>備考：' + esc(x.memo): "";
 div.innerHTML =
-'<div class="top"><span class="name">' + esc(x.name) + ' 様</span>' + stChip(x.status) + '</div>' +
-'<div class="tel">' + esc(x.tel) + '</div>' +
-'<div class="body">' + esc(x.flavor) + '（' + x.spice + '辛）× ' + x.qty +
-'<br>麺：' + esc(x.noodle) + '／ニンニク：' + esc(x.garlic) + '／麺の量：' + esc(x.size) + '／具材・スープ：' + esc(x.soup) + tops + memo +
-'<br><span class="amt">' + yen(x.total) + '</span>（容器代 ' + yen(x.container_price * x.qty) + ' 込み）</div>';
+'<div class="dtop"><span><b>' + esc(x.flavor) + '（' + x.spice + '辛）× ' + x.qty + '</b></span>' + stChip(x.status) + '</div>' +
+'<div class="dbody">麺：' + esc(x.noodle) + '／ニンニク：' + esc(x.garlic) + '／麺の量：' + esc(x.size) + '／具材・スープ：' + esc(x.soup) + tops + memo +
+'<br>小計 <span class="damt">' + yen(x.total) + '</span>（容器代 ' + yen(x.container_price * x.qty) + ' 込み）</div>';
 var ops = document.createElement("div");
 ops.className = "ops";
 [["確定", "確定"], ["受取済み", "受取済み"], ["キャンセル", "キャンセル"]].forEach(function(pair){
@@ -239,6 +299,16 @@ ops.appendChild(b2);
 }
 div.appendChild(ops);
 return div;
+}
+
+async function setGroupStatus(ids, status){
+if(!ids.length) return;
+var r = await fetch(SB + "/rest/v1/toshikoshi_reservations?id=in.(" + ids.join(",") + ")", {
+method: "PATCH",
+headers: { "apikey": ANON, "Authorization": "Bearer " + token, "Content-Type": "application/json", "Prefer": "return=minimal"},
+body: JSON.stringify({ status: status})
+});
+await load();
 }
 
 async function setStatus(id, status){
