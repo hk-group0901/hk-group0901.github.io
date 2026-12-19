@@ -48,6 +48,17 @@ select, input[type=text], input[type=tel], textarea{ width:100%; background:#262
 #done h4{ color:#a3e635; margin-bottom:8px; }
 #done pre{ white-space:pre-wrap; font-size:14px; line-height:1.7; background:#0c1a08; border-radius:10px; padding:12px; }
 #done a{ display:block; text-align:center; background:#06c755; color:#fff; font-weight:700; border-radius:999px; padding:14px; margin-top:12px; text-decoration:none; }
+.addbtn{ width:100%; background:var(--gold); color:#111; border:none; border-radius:999px; font-size:16px; font-weight:800; padding:15px; margin-top:14px; cursor:pointer; }
+.addbtn:disabled{ background:#555; color:#ccc; }
+.cartitem{ border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; background:#222; }
+.cartitem .ttl{ font-weight:800; font-size:15px; }
+.cartitem .sub{ color:var(--sub); font-size:13px; line-height:1.7; margin-top:3px; }
+.cartitem .ops{ display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:10px; }
+.cartitem .ops .stepper button{ width:38px; height:38px; font-size:19px; }
+.cartitem .amt{ font-weight:800; color:var(--gold); }
+.delbtn{ background:transparent; border:1px solid #7a2b2b; color:#f0a0a0; border-radius:999px; padding:8px 14px; font-size:13px; cursor:pointer; }
+.empty{ color:var(--sub); font-size:14px; line-height:1.8; text-align:center; padding:10px 4px; }
+.added{ display:none; color:#a3e635; font-size:14px; font-weight:700; text-align:center; margin-top:10px; }
 footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; padding:22px 16px 0; }
 </style>
 </head>
@@ -66,7 +77,7 @@ footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; pa
 </div>
 
 <div class="wrap">
-<h3 class="sec">内容を選ぶ（1つ＝1人前）</h3>
+<h3 class="sec">内容を選んで追加（何種類でもOK）</h3>
 <div class="card">
 <div class="lb">味</div>
 <div class="chips" id="flavor"></div>
@@ -95,12 +106,20 @@ footer{ text-align:center; color:var(--sub); font-size:12px; line-height:1.9; pa
 
 <div class="row" style="margin-top:10px">
 <span>個数</span>
-<span class="stepper"><button id="minus" type="button">−</button><span class="n" id="qtyN">0</span><button id="plus" type="button">＋</button></span>
+<span class="stepper"><button id="minus" type="button">−</button><span class="n" id="qtyN">1</span><button id="plus" type="button">＋</button></span>
 </div>
 <div class="row">
 <span>1つあたり</span>
 <span class="unit" id="unitPrice">¥0 <small>＋容器代</small></span>
 </div>
+<button class="addbtn" id="addBtn" type="button">この内容を追加する</button>
+<p class="added" id="addedMsg">追加しました。違う辛さ・味も続けて追加できます。</p>
+</div>
+
+<h3 class="sec">予約する内容</h3>
+<div class="card">
+<div id="cartList"></div>
+<p class="note">違う辛さ・味・トッピングは、上の選択を変えて「この内容を追加する」を押してください。最後にまとめて1回で予約できます。</p>
 </div>
 
 <h3 class="sec">ご予約情報</h3>
@@ -153,7 +172,10 @@ var TOPS = [
  {n:"メンマ", p:220, c:0}, {n:"水餃子", p:220, c:0},
  {n:"焼き茄子", p:280, c:0}
 ];
-var st = { flavor:0, spice:5, noodle:0, garlic:3, size:1, soup:0, tops:{}, qty:0 };
+var st = { flavor:0, spice:5, noodle:0, garlic:3, size:1, soup:0, tops:{}, qty:1 };
+var cart = [];
+var submitting = false;
+var submittedKey = null;
 
 function bandIdx(l){ return l === 0 ? 0 : Math.ceil(l / 5); }
 function basePrice(){
@@ -212,70 +234,149 @@ SLOTS.forEach(function(s){
 });
 
 document.getElementById("plus").addEventListener("click", function(){ if(st.qty < 20) st.qty++; render(); });
-document.getElementById("minus").addEventListener("click", function(){ if(st.qty > 0) st.qty--; render(); });
+document.getElementById("minus").addEventListener("click", function(){ if(st.qty > 1) st.qty--; render(); });
 
 function markChips(elId, key){
   var el = document.getElementById(elId);
   for(var i = 0; i < el.children.length; i++) el.children[i].classList.toggle("on", st[key] === i);
 }
+function currentItem(){
+  var topsList = [];
+  TOPS.forEach(function(t, i){ if(st.tops[i]) topsList.push(t.n); });
+  return {
+    flavor: FLAVORS[st.flavor].n, spice: st.spice, noodle: NOODLES[st.noodle],
+    garlic: GARLICS[st.garlic].n, size: SIZES[st.size].n, soup: SOUPS[st.soup].n,
+    tops: topsList.length ? topsList.join("、") : "なし",
+    qty: st.qty, unit_price: unitPrice(), container_price: containerPrice()
+  };
+}
+function itemKey(it){
+  return [it.flavor, it.spice, it.noodle, it.garlic, it.size, it.soup, it.tops].join("|");
+}
+function cartTotal(){
+  return cart.reduce(function(s, it){ return s + (it.unit_price + it.container_price) * it.qty; }, 0);
+}
+function escHtml(v){
+  return String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+function renderCart(){
+  var el = document.getElementById("cartList");
+  el.innerHTML = "";
+  if(!cart.length){
+    el.innerHTML = '<p class="empty">まだ追加されていません。<br>上の内容を選んで「この内容を追加する」を押してください。</p>';
+    return;
+  }
+  cart.forEach(function(it, idx){
+    var div = document.createElement("div");
+    div.className = "cartitem";
+    div.innerHTML =
+      '<div class="ttl">' + escHtml(it.flavor) + '（' + it.spice + '辛）</div>' +
+      '<div class="sub">麺：' + escHtml(it.noodle) + '／ニンニク：' + escHtml(it.garlic) + '／麺の量：' + escHtml(it.size) + '／具材・スープ：' + escHtml(it.soup) + '<br>トッピング：' + escHtml(it.tops) + '<br>1つ ' + yen(it.unit_price) + '＋容器代 ' + yen(it.container_price) + '</div>' +
+      '<div class="ops"><span class="stepper"><button type="button" data-act="minus">−</button><span class="n">' + it.qty + '</span><button type="button" data-act="plus">＋</button></span>' +
+      '<span class="amt">' + yen((it.unit_price + it.container_price) * it.qty) + '</span>' +
+      '<button type="button" class="delbtn" data-act="del">削除</button></div>';
+    div.querySelectorAll("button").forEach(function(b){
+      b.addEventListener("click", function(){
+        var act = b.dataset.act;
+        if(act === "plus" && cart[idx].qty < 20) cart[idx].qty++;
+        if(act === "minus" && cart[idx].qty > 1) cart[idx].qty--;
+        if(act === "del") cart.splice(idx, 1);
+        submittedKey = null;
+        render();
+      });
+    });
+    el.appendChild(div);
+  });
+}
+document.getElementById("addBtn").addEventListener("click", function(){
+  var it = currentItem();
+  var found = null;
+  cart.forEach(function(c){ if(itemKey(c) === itemKey(it)) found = c; });
+  if(found){ found.qty = Math.min(20, found.qty + it.qty); }
+  else { cart.push(it); }
+  st.qty = 1;
+  submittedKey = null;
+  var msg = document.getElementById("addedMsg");
+  msg.style.display = "block";
+  render();
+  document.getElementById("cartList").scrollIntoView({ behavior:"smooth", block:"center" });
+});
 function render(){
   markChips("flavor", "flavor"); markChips("noodle", "noodle");
   markChips("garlic", "garlic"); markChips("size", "size"); markChips("soup", "soup");
   for(var i = 0; i < topsEl.children.length; i++) topsEl.children[i].classList.toggle("on", !!st.tops[i]);
   document.getElementById("qtyN").textContent = st.qty;
   document.getElementById("unitPrice").innerHTML = yen(unitPrice()) + " <small>＋容器代" + yen(containerPrice()) + "</small>";
-  document.getElementById("grandTotal").textContent = yen((unitPrice() + containerPrice()) * st.qty);
-  document.getElementById("submitBtn").disabled = st.qty === 0;
+  renderCart();
+  document.getElementById("grandTotal").textContent = yen(cartTotal());
+  document.getElementById("submitBtn").disabled = submitting || cart.length === 0;
 }
 render();
 
 document.getElementById("submitBtn").addEventListener("click", function(){
+  if(submitting) return;
   var name = document.getElementById("fName").value.trim();
   var tel = document.getElementById("fTel").value.trim();
   var memo = document.getElementById("fMemo").value.trim();
-  if(st.qty === 0){ alert("個数を選んでください"); return; }
+  if(!cart.length){ alert("内容を追加してください"); return; }
   if(!name){ alert("お名前を入れてください"); return; }
   if(!tel){ alert("電話番号を入れてください"); return; }
-  var topsList = [];
-  TOPS.forEach(function(t, i){ if(st.tops[i]) topsList.push(t.n); });
-  var goods = unitPrice() * st.qty, cont = containerPrice() * st.qty;
+  var rows = cart.map(function(it){
+    return {
+      name: name, tel: tel, pickup_slot: slotEl.value,
+      flavor: it.flavor, spice: it.spice, noodle: it.noodle, garlic: it.garlic,
+      size: it.size, soup: it.soup, tops: it.tops, qty: it.qty,
+      unit_price: it.unit_price, container_price: it.container_price,
+      total: (it.unit_price + it.container_price) * it.qty,
+      memo: memo || null
+    };
+  });
+  var key = JSON.stringify(rows);
+  var goods = cart.reduce(function(s2, it){ return s2 + it.unit_price * it.qty; }, 0);
+  var cont = cart.reduce(function(s2, it){ return s2 + it.container_price * it.qty; }, 0);
   var lines = [];
   lines.push("【年越し辛麺のご予約】");
-  lines.push("・" + FLAVORS[st.flavor].n + "（" + st.spice + "辛）× " + st.qty);
-  lines.push("　麺：" + NOODLES[st.noodle] + "／ニンニク：" + GARLICS[st.garlic].n + "／麺の量：" + SIZES[st.size].n + "／具材・スープ：" + SOUPS[st.soup].n);
-  lines.push("　トッピング：" + (topsList.length ? topsList.join("、") : "なし"));
+  cart.forEach(function(it, i){
+    lines.push("・" + it.flavor + "（" + it.spice + "辛）× " + it.qty);
+    lines.push("　麺：" + it.noodle + "／ニンニク：" + it.garlic + "／麺の量：" + it.size + "／具材・スープ：" + it.soup);
+    lines.push("　トッピング：" + it.tops);
+  });
   lines.push("・商品 " + yen(goods) + "／容器代 " + yen(cont) + "／合計 " + yen(goods + cont));
   lines.push("・お受け取り：12月31日 " + slotEl.value + "（麺別）");
   lines.push("・お名前：" + name);
   lines.push("・電話：" + tel);
   if(memo) lines.push("・備考：" + memo);
   var text = lines.join("\n");
-  // 名簿へ記録（失敗してもLINE送信はそのまま進める）
-  try{
-    fetch("https://wdbkdwhtocbdaufxufqs.supabase.co/rest/v1/toshikoshi_reservations", {
-      method: "POST",
-      headers: {
-        "apikey": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc",
-        "Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc",
-        "Content-Type": "application/json",
-        "Prefer": "return=minimal"
-      },
-      body: JSON.stringify({
-        name: name, tel: tel, pickup_slot: slotEl.value,
-        flavor: FLAVORS[st.flavor].n, spice: st.spice,
-        noodle: NOODLES[st.noodle], garlic: GARLICS[st.garlic].n,
-        size: SIZES[st.size].n, soup: SOUPS[st.soup].n,
-        tops: topsList.length ? topsList.join("、") : "なし",
-        qty: st.qty, unit_price: unitPrice(), container_price: containerPrice(),
-        total: goods + cont, memo: memo || null
-      })
-    });
-  }catch(e){}
-  document.getElementById("doneText").textContent = text;
-  document.getElementById("lineBtn").href = "https://line.me/R/oaMessage/@557ayhxg/?" + encodeURIComponent(text);
-  var d = document.getElementById("done");
-  d.style.display = "block";
-  d.scrollIntoView({ behavior:"smooth", block:"center" });
+  function showDone(){
+    document.getElementById("doneText").textContent = text;
+    document.getElementById("lineBtn").href = "https://line.me/R/oaMessage/@557ayhxg/?" + encodeURIComponent(text);
+    var d = document.getElementById("done");
+    d.style.display = "block";
+    d.scrollIntoView({ behavior:"smooth", block:"center" });
+  }
+  if(submittedKey === key){ showDone(); return; }
+  submitting = true;
+  var btn = document.getElementById("submitBtn");
+  btn.disabled = true;
+  btn.textContent = "送信中…";
+  // 名簿へ記録（全明細を1回でinsert。失敗してもLINE送信はそのまま進める）
+  fetch("https://wdbkdwhtocbdaufxufqs.supabase.co/rest/v1/toshikoshi_reservations", {
+    method: "POST",
+    headers: {
+      "apikey": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc",
+      "Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndkYmtkd2h0b2NiZGF1Znh1ZnFzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3OTM0NzYsImV4cCI6MjExMTM2OTQ3Nn0.rm6OkozblAMwbzm872VspZaaI_5dXRV6i0fzkjdHzYc",
+      "Content-Type": "application/json",
+      "Prefer": "return=minimal"
+    },
+    body: JSON.stringify(rows)
+  }).then(function(res){
+    if(res.ok) submittedKey = key;
+  }).catch(function(){}).then(function(){
+    submitting = false;
+    btn.textContent = "予約内容を作る";
+    render();
+    showDone();
+  });
 });
 </script>
 </body>
