@@ -58,6 +58,7 @@ button.small{ padding:7px 12px; font-size:13px;}
 .group .gops{ margin:10px 0 4px; display:flex; gap:6px; flex-wrap:wrap;}
 .group .gops button{ background:var(--red);}
 .group .gops button.ghost{ background:#333;}
+.group .gops button:disabled{ opacity:.35; cursor:not-allowed;}
 .detail{ border-top:1px solid var(--line); padding:9px 0 4px; margin-top:8px;}
 .detail .dtop{ display:flex; justify-content:space-between; gap:8px;}
 .detail .dbody{ font-size:13px; line-height:1.7; margin-top:2px;}
@@ -254,16 +255,27 @@ div.innerHTML =
 (cancelled.length? '（キャンセル ' + cancelled.length + '件・' + yen(cancelled.reduce(function(s2,x){ return s2+x.total;},0)) + ' は含みません）': '') + '</div>';
 var gops = document.createElement("div");
 gops.className = "gops";
-[["確定", "まとめて確定にする"], ["受取済み", "まとめて受取済みにする"], ["キャンセル", "まとめてキャンセルにする"]].forEach(function(pair){
-var targets = g.rows.filter(function(x){ return x.status !== pair[0];});
-if(!targets.length) return;
+/* 一括操作は対象ステータスを限定する（キャンセル済みを確定へ戻さない等）。
+   個別操作では従来通り戻せる。 */
+var bulkRules = [
+{ to: "確定", label: "まとめて確定にする", from: ["未確定"]},
+{ to: "受取済み", label: "まとめて受取済みにする", from: ["確定"]},
+{ to: "キャンセル", label: "まとめてキャンセルにする", from: ["未確定", "確定"]}
+];
+bulkRules.forEach(function(rule){
+var targets = g.rows.filter(function(x){ return rule.from.indexOf(x.status) >= 0;});
 var b = document.createElement("button");
-b.className = pair[0] === "確定"? "small": "ghost small";
-b.textContent = pair[1];
+b.className = rule.to === "確定"? "small": "ghost small";
+b.textContent = rule.label + (targets.length? "（" + targets.length + "件）": "");
+if(!targets.length){
+b.disabled = true;
+b.title = "対象がありません";
+}else{
 b.addEventListener("click", function(){
-if(!confirm(g.name + " 様の明細 " + targets.length + "件を「" + pair[0] + "」にします。よろしいですか？")) return;
-setGroupStatus(targets.map(function(x){ return x.id;}), pair[0]);
+if(!confirm(g.name + " 様の明細 " + targets.length + "件（" + rule.from.join("・") + "）を「" + rule.to + "」にします。よろしいですか？")) return;
+setGroupStatus(targets.map(function(x){ return x.id;}), rule.to);
 });
+}
 gops.appendChild(b);
 });
 div.appendChild(gops);
