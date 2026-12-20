@@ -154,7 +154,9 @@ const dow = new Date(y, m, d).getDay();
 if (dow === 2) continue; // 火曜定休
 if (dow!== 0) addR("妹尾里佳", d, "lunch");
 if (dow === 1 || dow === 3 || dow === 5) addR("黒木一真", d, "lunch");
-if (dow === 5 || dow === 6) { addR("山口直也", d, "late"); addR("吉村汐織", d, "dinner"); addR("吉村汐織", d, "late");}
+if (specialClosed.includes("late")) {
+// 特別休業の区分は人数不足にしない
+} else if (dow === 5 || dow === 6) { addR("山口直也", d, "late"); addR("吉村汐織", d, "dinner"); addR("吉村汐織", d, "late");}
 if (dow === 4 || dow === 5 || dow === 6 || dow === 0) addR("矢野恵", d, "late");
 if (dow === 1 || dow === 3) addR("福島妙子", d, "late");
 }
@@ -1745,6 +1747,16 @@ renderRequest();
 const schState = { y: bizDay().getFullYear(), m: bizDay().getMonth()};
 // 月カレンダーの人数チップ用・短い区分表記（管理者用アプリの表記に合わせる）
 const BAND_SHORT = { lunch: "昼", dinner: "D", late: "深夜"};
+// 年末年始の特別営業（2026-12-20 神坂さん確認）：
+// 12/29は夜のみ（昼休み）、12/31は年越し辛麺の受取のみで店は休み、
+// 1/1は休み、1/2・1/3は夜のみ。これらの区分は人数不足（要確認）の対象にしない。
+const SPECIAL_CLOSED_BANDS = {
+"2026-12-29": ["lunch"],
+"2026-12-31": ["lunch", "dinner", "late"],
+"2027-01-01": ["lunch", "dinner", "late"],
+"2027-01-02": ["lunch"],
+"2027-01-03": ["lunch"],
+};
 async function renderSchedule() {
 const { y, m} = schState;
 $("sch-month-title").textContent = `${y}年${m + 1}月`;
@@ -1764,14 +1776,16 @@ buildCalendar($("sch-calendar"), y, m, (date, d) => {
 const ds = fmtDate(date);
 const dayShifts = byDate.get(ds) || [];
 // 定休日（火曜）でも、シフトが入っている日は営業日として扱う（祝日絡み・年末年始などの例外営業日）。
-const closed = date.getDay() === CFG.SHOP.closedWeekday && dayShifts.length === 0;
+const specialClosed = SPECIAL_CLOSED_BANDS[ds] || [];
+const closed = (date.getDay() === CFG.SHOP.closedWeekday && dayShifts.length === 0)
+|| (specialClosed.length === 3 && dayShifts.length === 0);
 // 人数不足の判定（神坂さんのルール、2026-11-28確認）：昼は2名（日曜は昼営業なし）、
 // ディナーは常に2名、深夜は平日2名・金土は調理できる人を含めて3名。定休日は対象外。
 const dow = date.getDay();
 const cnt = (b) => dayShifts.filter((s) => s.band === b).length;
 const short = new Set();
 if (!closed) {
-if (dow!== 0 && cnt("lunch") < 2) short.add("lunch");
+if (dow!== 0 && !specialClosed.includes("lunch") && cnt("lunch") < 2) short.add("lunch");
 // ディナーは頭数ではなく時間カバーで判定する（2026-12-03変更）：
 // 18:00–18:30 は最低1名、18:30–21:00 は2名が常時いること。
 // 18:30開始（凛）と21:00上がり（島本）の確定パターンは不足にしない。
@@ -1786,9 +1800,11 @@ let min = Infinity;
 for (let i = 0; i < pts.length - 1; i++) min = Math.min(min, dRows.filter(([s, e]) => s <= pts[i] && e > pts[i]).length);
 return min === Infinity? 0: min;
 };
-if (!dRows.length || minCov(18 * 60, 18 * 60 + 30) < 1 || minCov(18 * 60 + 30, 21 * 60) < 2) short.add("dinner");
+if (!specialClosed.includes("dinner") && (!dRows.length || minCov(18 * 60, 18 * 60 + 30) < 1 || minCov(18 * 60 + 30, 21 * 60) < 2)) short.add("dinner");
 const lateRows = dayShifts.filter((s) => s.band === "late");
-if (dow === 5 || dow === 6) {
+if (specialClosed.includes("late")) {
+// 特別休業の区分は人数不足にしない
+} else if (dow === 5 || dow === 6) {
 const hasCook = lateRows.some((s) => (STAFF.find((x) => x.id === s.staff_id) || {}).can_cook);
 if (lateRows.length < 3 ||!hasCook) short.add("late");
 } else if (lateRows.length < 2) short.add("late");
