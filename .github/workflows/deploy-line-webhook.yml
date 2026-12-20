@@ -1,0 +1,245 @@
+name: Deploy LINE webhook
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Add line_replied_at column and grants
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          REF = "wdbkdwhtocbdaufxufqs"
+          TOKEN = os.environ["SUPABASE_ACCESS_TOKEN"]
+          sql = (
+              "alter table public.toshikoshi_reservations "
+              "add column if not exists line_replied_at timestamptz;"
+              "grant select, update on public.toshikoshi_reservations to service_role;"
+          )
+          req = urllib.request.Request(
+              f"https://api.supabase.com/v1/projects/{REF}/database/query",
+              data=json.dumps({"query": sql}).encode(),
+              headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+              method="POST")
+          with urllib.request.urlopen(req, timeout=120) as r:
+              print("SQL result:", r.read().decode())
+          print("COLUMN_DONE")
+          PYEOF
+      - name: Write function source
+        run: |
+          mkdir -p supabase/functions/line-webhook
+          printf 'project_id = "karamenya-staff"\n' > supabase/config.toml
+          cat > supabase/functions/line-webhook/index.ts <<'EOF_LINE_WEBHOOK_TS'
+          // ============================================================
+          // LINE Messaging API Webhook
+          // 年越し辛麺の予約メッセージ（冒頭「」）を受けたら
+          // toshikoshi_reservations の未確定行を名簿と照合して「確定」にし、
+          // お客様へ確定返信を自動送信する。
+          // それ以外のメッセージには何もしない（通常チャットは手動返信のまま）。
+          // 必要な Secrets: LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN
+          // ============================================================
+          import { createClient} from "jsr:@supabase/supabase-js@2";
+
+          const HEADER = "";
+
+          function adminClient() {
+          return createClient(
+          Deno.env.get("SUPABASE_URL")!,
+          Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+          { auth: { persistSession: false}},
+          );
+          }
+
+          async function verifySignature(body: string, signature: string | null): Promise<boolean> {
+          const secret = Deno.env.get("LINE_CHANNEL_SECRET");
+          if (!secret ||!signature) return false;
+          const key = await crypto.subtle.importKey(
+          "raw",
+          new TextEncoder().encode(secret),
+          { name: "HMAC", hash: "SHA-256"},
+          false,
+          ["sign"],
+          );
+          const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
+          const expected = btoa(String.fromCharCode(...new Uint8Array(mac)));
+          if (expected.length!== signature.length) return false;
+          let diff = 0;
+          for (let i = 0; i < expected.length; i++) {
+          diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
+          }
+          return diff === 0;
+          }
+
+          async function lineSend(path: string, payload: unknown): Promise<boolean> {
+          const token = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN");
+          if (!token) return false;
+          try {
+          const res = await fetch(`https://api.line.me/v2/bot/message/${path}`, {
+          method: "POST",
+          headers: {
+          "Authorization": `Bearer ${token}`,
+          "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+          });
+          if (!res.ok) console.error("LINE send failed", path, res.status, await res.text());
+          return res.ok;
+          } catch (e) {
+          console.error("LINE send error", path, e);
+          return false;
+          }
+          }
+
+          function parseField(text: string, label: string): string | null {
+          const m = text.match(new RegExp(`・${label}：(.+)`));
+          return m? m[1].trim(): null;
+          }
+
+          async function handleReservation(event: any): Promise<void> {
+          const text: string = event.message?.text?? "";
+          if (!text.includes(HEADER)) return;
+          const name = parseField(text, "お名前");
+          const tel = parseField(text, "電話");
+          const pickupRaw = parseField(text, "お受け取り")?? "";
+          const slotMatch = pickupRaw.match(/(\d{1,2}:\d{2})/);
+          const slot = slotMatch? slotMatch[1]: null;
+          if (!name ||!tel ||!slot) {
+          console.error("reservation parse failed", { name:!!name, tel:!!tel, slot});
+          return;
+          }
+
+          const sb = adminClient();
+          const { data: rows, error} = await sb
+          .from("toshikoshi_reservations")
+          .select("*")
+          .eq("name", name)
+          .eq("tel", tel)
+          .eq("pickup_slot", slot)
+          .in("status", ["未確定", "確定"])
+          .order("created_at", { ascending: true});
+          if (error ||!rows || rows.length === 0) {
+          // 名簿に無い予約は自動確定しない。手動確認に回す。
+          console.error("reservation not found in roster", error);
+          return;
+          }
+
+          // 同一人物・同一受取時刻の行は1件の予約としてまとめる。
+          // ただし既に確定済みで返信済みの行しか無い場合は二重返信しない。
+          const pending = rows.filter((r: any) => r.status === "未確定");
+          const target = pending.length > 0? pending: rows.filter((r: any) =>!r.line_replied_at);
+          if (target.length === 0) return;
+
+          const ids = target.map((r: any) => r.id);
+          const now = new Date().toISOString();
+          // claim: 未確定→確定＋返信済みマークを取れた1回だけが返信する
+          const { data: claimed} = await sb
+          .from("toshikoshi_reservations")
+          .update({ status: "確定", line_replied_at: now})
+          .in("id", ids)
+          .is("line_replied_at", null)
+          .select("id");
+          if (!claimed || claimed.length === 0) return;
+
+          const total = target.reduce((s: number, r: any) => s + Number(r.total), 0);
+          const detail = target
+          .map((r: any) => `・${r.flavor}（${r.spice}辛）× ${r.qty}`)
+          .join("\n");
+          const replyText =
+          `${name} 様\n` +
+          `年越し辛麺のご予約ありがとうございます。ご予約を確定しました。\n\n` +
+          `${detail}\n` +
+          `合計 ¥${total.toLocaleString()}（お受け取り時にお支払いください）\n` +
+          `お受け取り：12月31日 ${slot}（麺別）\n\n` +
+          `内容の変更・キャンセルは、このトークにそのまま送ってください。\n` +
+          `当日はお気をつけてお越しください。辛麺屋 物語`;
+
+          const messages = [{ type: "text", text: replyText}];
+          let sent = false;
+          if (event.replyToken) {
+          sent = await lineSend("reply", { replyToken: event.replyToken, messages});
+          }
+          if (!sent && event.source?.userId) {
+          sent = await lineSend("push", { to: event.source.userId, messages});
+          }
+          if (!sent) {
+          // 返信できなかったら claim を戻し、手動返信・再送に回せるようにする
+          await sb
+          .from("toshikoshi_reservations")
+          .update({ line_replied_at: null})
+          .in("id", ids);
+          console.error("confirmation reply failed for", ids);
+          }
+          }
+
+          Deno.serve(async (req) => {
+          if (req.method!== "POST") return new Response("ok");
+          const body = await req.text();
+          const ok = await verifySignature(body, req.headers.get("x-line-signature"));
+          if (!ok) return new Response("invalid signature", { status: 401});
+          let parsed: any = {};
+          try {
+          parsed = JSON.parse(body);
+          } catch {
+          return new Response("ok");
+          }
+          for (const event of parsed.events?? []) {
+          if (event.type === "message" && event.message?.type === "text") {
+          try {
+          await handleReservation(event);
+          } catch (e) {
+          console.error("handleReservation error", e);
+          }
+          }
+          }
+          return new Response("ok");
+          });
+          EOF_LINE_WEBHOOK_TS
+      - name: Set LINE secrets and deploy function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+        run: |
+          supabase secrets set --project-ref wdbkdwhtocbdaufxufqs \
+            LINE_CHANNEL_SECRET="$LINE_CHANNEL_SECRET" \
+            LINE_CHANNEL_ACCESS_TOKEN="$LINE_CHANNEL_ACCESS_TOKEN"
+          supabase functions deploy line-webhook \
+            --project-ref wdbkdwhtocbdaufxufqs --no-verify-jwt
+          echo FUNCTION_DEPLOYED
+      - name: Verify signature handling
+        env:
+          LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
+        run: |
+          python3 - <<'PYEOF'
+          import base64, hashlib, hmac, json, os, urllib.request, urllib.error
+          URL = "https://wdbkdwhtocbdaufxufqs.supabase.co/functions/v1/line-webhook"
+          # 署名なしは 401 になること
+          req = urllib.request.Request(URL, data=b'{"events":[]}',
+              headers={"Content-Type": "application/json"}, method="POST")
+          try:
+              urllib.request.urlopen(req, timeout=60)
+              raise SystemExit("unsigned request was accepted")
+          except urllib.error.HTTPError as e:
+              assert e.code == 401, e.code
+              print("unsigned -> 401 OK")
+          # 正しい署名＋予約以外のメッセージは 200 で何もしないこと
+          body = json.dumps({"events": [{
+              "type": "message", "replyToken": "test",
+              "source": {"type": "user", "userId": "Utest"},
+              "message": {"type": "text", "text": "テスト（返信されません）"},
+          }]}).encode()
+          sig = base64.b64encode(hmac.new(
+              os.environ["LINE_CHANNEL_SECRET"].encode(), body, hashlib.sha256
+          ).digest()).decode()
+          req = urllib.request.Request(URL, data=body, headers={
+              "Content-Type": "application/json", "x-line-signature": sig}, method="POST")
+          with urllib.request.urlopen(req, timeout=60) as r:
+              assert r.status == 200, r.status
+              print("signed non-reservation -> 200 OK")
+          print("VERIFY_DONE")
+          PYEOF
