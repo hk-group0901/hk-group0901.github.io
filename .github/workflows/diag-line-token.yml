@@ -1,0 +1,24 @@
+name: Diagnose LINE token
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check LINE channel access token validity
+        env:
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, urllib.request, urllib.error
+          req = urllib.request.Request(
+              "https://api.line.me/v2/bot/info",
+              headers={"Authorization": "Bearer " + os.environ["LINE_CHANNEL_ACCESS_TOKEN"]})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  print("bot/info status:", r.status)
+                  print(r.read().decode()[:500])
+          except urllib.error.HTTPError as e:
+              print("bot/info status:", e.code)
+              print(e.read().decode()[:500])
+          PYEOF
