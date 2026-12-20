@@ -154,9 +154,7 @@ const dow = new Date(y, m, d).getDay();
 if (dow === 2) continue; // 火曜定休
 if (dow!== 0) addR("妹尾里佳", d, "lunch");
 if (dow === 1 || dow === 3 || dow === 5) addR("黒木一真", d, "lunch");
-if (specialClosed.includes("late")) {
-// 特別休業の区分は人数不足にしない
-} else if (dow === 5 || dow === 6) { addR("山口直也", d, "late"); addR("吉村汐織", d, "dinner"); addR("吉村汐織", d, "late");}
+if (dow === 5 || dow === 6) { addR("山口直也", d, "late"); addR("吉村汐織", d, "dinner"); addR("吉村汐織", d, "late");}
 if (dow === 4 || dow === 5 || dow === 6 || dow === 0) addR("矢野恵", d, "late");
 if (dow === 1 || dow === 3) addR("福島妙子", d, "late");
 }
