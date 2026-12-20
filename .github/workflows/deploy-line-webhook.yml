@@ -209,7 +209,7 @@ jobs:
             LINE_CHANNEL_SECRET="$LINE_CHANNEL_SECRET" \
             LINE_CHANNEL_ACCESS_TOKEN="$LINE_CHANNEL_ACCESS_TOKEN"
           supabase functions deploy line-webhook \
-            --project-ref wdbkdwhtocbdaufxufqs --no-verify-jwt
+            --project-ref wdbkdwhtocbdaufxufqs --no-verify-jwt  --yes
           echo FUNCTION_DEPLOYED
       - name: Verify signature handling
         env:
