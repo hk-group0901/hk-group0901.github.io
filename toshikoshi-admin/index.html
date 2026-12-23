@@ -206,11 +206,12 @@ document.getElementById("pendingInfo").textContent = pend.length? "未確定が 
 
 var list = document.getElementById("list");
 list.innerHTML = "";
+var visibleRows = rows.filter(function(x){ return x.status !== "キャンセル";});
 var slots = [];
-rows.forEach(function(x){ if(slots.indexOf(x.pickup_slot) < 0) slots.push(x.pickup_slot);});
-if(!rows.length) list.innerHTML = '<div class="card">まだ予約がありません。</div>';
+visibleRows.forEach(function(x){ if(slots.indexOf(x.pickup_slot) < 0) slots.push(x.pickup_slot);});
+if(!visibleRows.length) list.innerHTML = '<div class="card">まだ予約がありません。</div>';
 slots.forEach(function(slot){
-var inSlot = rows.filter(function(x){ return x.pickup_slot === slot;});
+var inSlot = visibleRows.filter(function(x){ return x.pickup_slot === slot;});
 var act = inSlot.filter(isActive);
 var head = document.createElement("div");
 head.className = "slothead";
@@ -246,13 +247,13 @@ var cancelled = g.rows.filter(function(x){ return x.status === "キャンセル"
 var total = alive.reduce(function(s2,x){ return s2 + x.total;}, 0);
 var qty = alive.reduce(function(s2,x){ return s2 + x.qty;}, 0);
 var counts = {};
-g.rows.forEach(function(x){ counts[x.status] = (counts[x.status] || 0) + 1;});
+alive.forEach(function(x){ counts[x.status] = (counts[x.status] || 0) + 1;});
 var chips = Object.keys(counts).map(function(st){ return stChip(st) + " " + counts[st] + "件";}).join("　");
 div.innerHTML =
 '<div class="gtop"><span class="gname">' + esc(g.name) + ' 様</span><span>' + chips + '</span></div>' +
 '<div class="gtel">' + esc(g.tel) + '｜12月31日 ' + esc(slot) + ' 受け取り</div>' +
-'<div class="gsum">明細 ' + g.rows.length + '件・合計 ' + qty + '個　<span class="gtotal">' + yen(total) + '</span>' +
-(cancelled.length? '（キャンセル ' + cancelled.length + '件・' + yen(cancelled.reduce(function(s2,x){ return s2+x.total;},0)) + ' は含みません）': '') + '</div>';
+'<div class="gsum">明細 ' + alive.length + '件・合計 ' + qty + '個　<span class="gtotal">' + yen(total) + '</span>' +
+'' + '</div>';
 var gops = document.createElement("div");
 gops.className = "gops";
 /* 一括操作は対象ステータスを限定する（キャンセル済みを確定へ戻さない等）。
@@ -279,7 +280,7 @@ setGroupStatus(targets.map(function(x){ return x.id;}), rule.to);
 gops.appendChild(b);
 });
 div.appendChild(gops);
-g.rows.forEach(function(x){ div.appendChild(resCard(x));});
+alive.forEach(function(x){ div.appendChild(resCard(x));});
 return div;
 }
 
