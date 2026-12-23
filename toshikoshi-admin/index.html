@@ -35,6 +35,9 @@ button.small{ padding:7px 12px; font-size:13px;}
 .st-confirmed{ background:#14532d; color:#86efac;}
 .st-done{ background:#1e3a5f; color:#93c5fd;}
 .st-cancel{ background:#3f3f46; color:#a1a1aa;}
+.newbadge{ display:inline-block; background:#d21f26; color:#fff; font-size:12px; font-weight:900; border-radius:6px; padding:3px 8px; letter-spacing:1px;}
+.group.newgroup{ border:2px solid #d21f26; background:#2a1214;}
+.newhead{ color:#ff6b6b; border-bottom-color:#d21f26;}
 .res.ops{ margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;}
 .res.cancelled{ opacity:.45;}
 .err{ color:#f87171; font-size:14px; margin:8px 0;}
@@ -210,8 +213,22 @@ var visibleRows = rows.filter(function(x){ return x.status !== "キャンセル"
 var slots = [];
 visibleRows.forEach(function(x){ if(slots.indexOf(x.pickup_slot) < 0) slots.push(x.pickup_slot);});
 if(!visibleRows.length) list.innerHTML = '<div class="card">まだ予約がありません。</div>';
+if(pend.length){
+var nhead = document.createElement("div");
+nhead.className = "slothead newhead";
+nhead.innerHTML = '<span class="t"><span class="newbadge">NEW</span> 新規・未確定</span><span class="s">' + pend.length + '件・確定したら下の時間帯へ移動</span>';
+list.appendChild(nhead);
+var pslots = [];
+pend.forEach(function(x){ if(pslots.indexOf(x.pickup_slot) < 0) pslots.push(x.pickup_slot);});
+pslots.sort();
+pslots.forEach(function(slot){
+groupRows(pend.filter(function(x){ return x.pickup_slot === slot;})).forEach(function(g){ list.appendChild(groupCard(g, slot, true));});
+});
+}
+slots.sort();
 slots.forEach(function(slot){
-var inSlot = visibleRows.filter(function(x){ return x.pickup_slot === slot;});
+var inSlot = visibleRows.filter(function(x){ return x.pickup_slot === slot && x.status !== "未確定";});
+if(!inSlot.length) return;
 var act = inSlot.filter(isActive);
 var head = document.createElement("div");
 head.className = "slothead";
@@ -239,9 +256,9 @@ map[key].rows.push(x);
 });
 return order;
 }
-function groupCard(g, slot){
+function groupCard(g, slot, isNew){
 var div = document.createElement("div");
-div.className = "group";
+div.className = "group" + (isNew? " newgroup": "");
 var alive = g.rows.filter(function(x){ return x.status !== "キャンセル";});
 var cancelled = g.rows.filter(function(x){ return x.status === "キャンセル";});
 var total = alive.reduce(function(s2,x){ return s2 + x.total;}, 0);
