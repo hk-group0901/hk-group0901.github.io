@@ -23,6 +23,16 @@
     "神坂凛", "島本蒼", "阿久井真奈美", "吉村汐織", "矢野恵", "福島妙子"
   ];
 
+  // 年末年始の特別営業（app.js の SPECIAL_CLOSED_BANDS と同じ。1/5は2026-12-26決定で夜のみ）
+  const SPECIAL_CLOSED_BANDS = {
+    "2026-12-29": ["lunch"],
+    "2026-12-31": ["lunch", "dinner", "late"],
+    "2027-01-01": ["lunch", "dinner", "late"],
+    "2027-01-02": ["lunch"],
+    "2027-01-03": ["lunch"],
+    "2027-01-05": ["lunch"]
+  };
+
   const useSupabase = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
   const sb = useSupabase ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
 
@@ -198,7 +208,9 @@
         const dow = date.getDay();
         const dateStr = fmtDate(date);
         // 火曜でもシフトが入っている日は営業日として印刷する（例外営業日）。
-        const closed = dow === CFG.SHOP.closedWeekday && ![...cellMap.keys()].some((k) => k.startsWith(dateStr + "|"));
+        const spClosed = SPECIAL_CLOSED_BANDS[dateStr] || [];
+        const closed = ((dow === CFG.SHOP.closedWeekday && spClosed.length === 0) || spClosed.length === 3)
+          && ![...cellMap.keys()].some((k) => k.startsWith(dateStr + "|"));
         const dowCls = dow === 0 ? "sun" : dow === 6 ? "sat" : "";
         let cells = "";
         if (closed) {

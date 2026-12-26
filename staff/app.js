@@ -1608,7 +1608,8 @@ banner.className = "banner";
 
 buildCalendar($("req-calendar"), y, m, (date, d) => {
 const ds = fmtDate(date);
-const closed = date.getDay() === CFG.SHOP.closedWeekday;
+const spClosed = SPECIAL_CLOSED_BANDS[ds] || [];
+const closed = (date.getDay() === CFG.SHOP.closedWeekday && spClosed.length === 0) || spClosed.length === 3;
 const tags = ["lunch", "dinner", "late"]
 .filter((b) => reqMap.has(ds + "|" + b))
 .map((b) => `<span class="tag ${b}">${BAND[b].label}</span>`).join("");
@@ -1745,15 +1746,17 @@ renderRequest();
 const schState = { y: bizDay().getFullYear(), m: bizDay().getMonth()};
 // 月カレンダーの人数チップ用・短い区分表記（管理者用アプリの表記に合わせる）
 const BAND_SHORT = { lunch: "昼", dinner: "D", late: "深夜"};
-// 年末年始の特別営業（2026-12-20 神坂さん確認）：
+// 年末年始の特別営業（2026-12-20 神坂さん確認、1/5は2026-12-26決定）：
 // 12/29は夜のみ（昼休み）、12/31は年越し辛麺の受取のみで店は休み、
-// 1/1は休み、1/2・1/3は夜のみ。これらの区分は人数不足（要確認）の対象にしない。
+// 1/1は休み、1/2・1/3は夜のみ、1/5（火・通常定休）は夜のみ。
+// これらの区分は人数不足（要確認）の対象にしない。
 const SPECIAL_CLOSED_BANDS = {
 "2026-12-29": ["lunch"],
 "2026-12-31": ["lunch", "dinner", "late"],
 "2027-01-01": ["lunch", "dinner", "late"],
 "2027-01-02": ["lunch"],
 "2027-01-03": ["lunch"],
+"2027-01-05": ["lunch"],
 };
 async function renderSchedule() {
 const { y, m} = schState;
@@ -1775,8 +1778,8 @@ const ds = fmtDate(date);
 const dayShifts = byDate.get(ds) || [];
 // 定休日（火曜）でも、シフトが入っている日は営業日として扱う（祝日絡み・年末年始などの例外営業日）。
 const specialClosed = SPECIAL_CLOSED_BANDS[ds] || [];
-const closed = (date.getDay() === CFG.SHOP.closedWeekday && dayShifts.length === 0)
-|| (specialClosed.length === 3 && dayShifts.length === 0);
+const closed = ((date.getDay() === CFG.SHOP.closedWeekday && specialClosed.length === 0)
+|| specialClosed.length === 3) && dayShifts.length === 0;
 // 人数不足の判定（神坂さんのルール、2026-11-28確認）：昼は2名（日曜は昼営業なし）、
 // ディナーは常に2名、深夜は平日2名・金土は調理できる人を含めて3名。定休日は対象外。
 const dow = date.getDay();
@@ -1892,7 +1895,9 @@ const date = new Date(y, m, d);
 const dow = date.getDay();
 const ds = fmtDate(date);
 // 火曜でもシフトが入っている日は営業日として印刷する（例外営業日）。
-const closed = dow === CFG.SHOP.closedWeekday && ![...cellMap.keys()].some((k) => k.startsWith(ds + "|"));
+const spClosed = SPECIAL_CLOSED_BANDS[ds] || [];
+const closed = ((dow === CFG.SHOP.closedWeekday && spClosed.length === 0) || spClosed.length === 3)
+&& ![...cellMap.keys()].some((k) => k.startsWith(ds + "|"));
 const dowCls = dow === 0 ? "sun" : dow === 6 ? "sat" : "";
 const cells = closed
 ? STAFF.map(() => `<td class="cell">定休日</td>`).join("")
@@ -2897,7 +2902,8 @@ reqByDate.get(r.date).push(r);
 const shortName = (id) => (STAFF.find((s) => s.id === id) || {}).short || "";
 buildCalendar($("adm-req-calendar"), y, m, (date, d) => {
 const ds = fmtDate(date);
-const closed = date.getDay() === CFG.SHOP.closedWeekday;
+const spClosed = SPECIAL_CLOSED_BANDS[ds] || [];
+const closed = (date.getDay() === CFG.SHOP.closedWeekday && spClosed.length === 0) || spClosed.length === 3;
 const dayReqs = reqByDate.get(ds) || [];
 const lines = ["lunch", "dinner", "late"].map((b) => {
 const names = dayReqs.filter((r) => r.band === b).map((r) => shortName(r.staff_id)).filter(Boolean);
