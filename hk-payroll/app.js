@@ -1085,6 +1085,19 @@ if (shopGroup(shop) !== "kara") return entries;
 return entries.filter(([k, v]) => v !== 0 || k === "基本給" || k === "所得税");
 }
 
+// 会社負担分の社会保険料の注記（島本蒼さんのみ）。
+// 柳村奎弥さんは本人の希望で社会保険未加入のため対象外（0円表示もしない）。
+// 健康保険・厚生年金・子ども・子育て支援金は労使折半で、会社負担分は
+// 明細の本人負担控除額と同額。雇用保険の事業主分・労災は含めない。
+function companySiNote(name, gross, deductions) {
+if (String(name || "").replace(/[\s　]/g, "") !== "島本蒼") return null;
+const labels = ["健康保険料", "厚生年金", "子ども・子育て支援金", "子ども子育て支援金"];
+const amount = (deductions || []).reduce((a, d) => a + (labels.includes(d.label) ? (d.amount || 0) : 0), 0);
+if (!(amount > 0)) return null;
+return { amount, total: gross + amount,
+lines: [`会社負担分の社会保険料は、${fmtYen(amount)}です。`, `上記を含んだ総支給額は、${fmtYen(gross + amount)}です。`] };
+}
+
 // ---------- 給与明細 A案（会社らしい表形式）の共通HTML ----------
 // 画面表示（styles.css の .slip 系）と印刷・PDF（SLIP_PRINT_CSS）で
 // 同じHTMLを使う。
@@ -1104,6 +1117,7 @@ return `<section class="slip">
 <table class="pay-table">${items(o.earnings, "支給合計", o.gross)}</table>
 <div class="slip-sec">控除</div>
 <table class="pay-table">${items(o.deductions, "控除合計", o.dedTotal)}</table>
+${(() => { const n = companySiNote(o.name, o.gross, o.deductions); return n ? `<div class="slip-si-note">${n.lines.join("<br>")}</div>` : ""; })()}
 <div class="slip-foot">株式会社H&amp;Kグループ</div>
 </div>
 </section>`;
@@ -1131,6 +1145,7 @@ body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#1D2A3A;font-si
 .pay-table td:first-child{width:55%}
 .pay-table td.num{text-align:right}
 .pay-table tr.total td{background:#EDF1F7;color:#1A2E4A;font-weight:900}
+.slip-si-note{border:1px solid #C2CDD9;background:#F7F9FC;color:#1D2A3A;font-size:12.5px;line-height:1.7;padding:10px 12px;margin-top:14px}
 .slip-foot{text-align:right;color:#66788E;font-size:12px;margin-top:18px}
 `;
 function slipPrintDoc(title, slipsHTML) {
@@ -1147,7 +1162,8 @@ ${slipsHTML}
 // ダウンロードになる。送信先の選択と送信は本人が共有シートで行う。
 async function slipJpegBytes(o) {
 const W = 1240, H = 1754, M = 90, CW = W - M * 2;
-const rowCount = o.attendance.length + o.earnings.length + o.deductions.length + 2;
+const siNote = companySiNote(o.name, o.gross, o.deductions);
+const rowCount = o.attendance.length + o.earnings.length + o.deductions.length + 2 + (siNote ? 2 : 0);
 const rowH = Math.min(54, Math.floor((H - 830) / Math.max(rowCount, 1)));
 const cv = document.createElement("canvas");
 cv.width = W; cv.height = H;
@@ -1204,6 +1220,13 @@ y += 22;
 section("勤怠", o.attendance, null, 0);
 section("支給", o.earnings.map((i) => [i.label, fmtYen(i.amount)]), "支給合計", o.gross);
 section("控除", o.deductions.map((i) => [i.label, fmtYen(i.amount)]), "控除合計", o.dedTotal);
+if (siNote) {
+c.fillStyle = BG; c.fillRect(M + 36, y, CW - 72, 96);
+c.strokeStyle = LINE; c.lineWidth = 1.5; c.strokeRect(M + 36, y, CW - 72, 96);
+c.fillStyle = INK; c.textAlign = "left"; c.font = `28px ${sans}`;
+c.fillText(siNote.lines[0], M + 60, y + 30);
+c.fillText(siNote.lines[1], M + 60, y + 68);
+}
 c.fillStyle = SUB; c.textAlign = "right"; c.font = `28px ${sans}`;
 c.fillText("株式会社H&Kグループ", M + CW - 36, H - 130);
 const jpeg = await new Promise((res) => cv.toBlob(res, "image/jpeg", 0.92));
@@ -1422,6 +1445,8 @@ L.push("");
 visibleSlipItems(s.shop_name, p.deductions).forEach((d) => L.push(`${d.label}：${fmtYen(d.amount)}`));
 L.push(`控除合計：${fmtYen(p.dedTotal)}`);
 L.push(`差引支給額：${fmtYen(p.net)}`);
+const siNoteTxt = companySiNote(s.name, p.gross, p.deductions);
+if (siNoteTxt) L.push("", ...siNoteTxt.lines);
 const [txtPayY, txtPayM] = payDateOf(view.y, view.m);
 L.push(`支払予定日：${txtPayY}年${txtPayM + 1}月${PR.payDay}日`);
 // 退勤なし・時刻異常の警告はコピー文面に含める
@@ -1669,6 +1694,8 @@ L.push("");
 visibleHistEntries(r.shop, r.ded).forEach(([k, v]) => L.push(`${k}：${fmtYen(v)}`));
 L.push(`控除合計：${fmtYen(r.ded_total)}`);
 L.push(`差引支給額：${fmtYen(r.net)}`);
+const siNoteHist = companySiNote(r.name, r.gross, Object.entries(r.ded || {}).map(([label, amount]) => ({ label, amount })));
+if (siNoteHist) L.push("", ...siNoteHist.lines);
 L.push("株式会社H&Kグループ");
 return L.join("\n");
 }
