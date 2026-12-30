@@ -1,19 +1,17 @@
 /* ============================================================
-   辛麺屋 物語 給与アプリ スタイル（スタッフ用アプリと共通のテーマ）
-   方針: 管理者画面とそろえた、やわらかいピンク基調のテーマ。
-   大きな角丸カード・大きなボタン・大きめでコントラストの
-   高い文字（55歳スタッフでも読める／若い女性スタッフが
-   働きたくなる雰囲気）。
+   H&Kグループ 給与アプリ スタイル
+   方針: 会社のホームページとそろえたモノクロ（白・黒）基調。
+   大きな角丸カード・大きなボタン・大きめでコントラストの高い文字。
    ============================================================ */
 :root {
-  --bg: #FFF5F7;            /* やわらかいピンク */
+  --bg: #F7F7F7;            /* やわらかいピンク */
   --card: #FFFFFF;
-  --ink: #38222E;           /* 本文（濃いプラム・高コントラスト） */
-  --ink-sub: #85616F;
-  --accent: #DE3E6E;        /* ローズピンク（ボタン・見出し） */
-  --accent-deep: #C22A58;   /* 濃いピンク（文字・枠） */
-  --accent-soft: #FDE7EE;
-  --accent-grad: linear-gradient(135deg, #F2688F, #DE3E6E);
+  --ink: #1A1A1A;           /* 本文（濃いプラム・高コントラスト） */
+  --ink-sub: #666666;
+  --accent: #111111;        /* ローズピンク（ボタン・見出し） */
+  --accent-deep: #000000;   /* 濃いピンク（文字・枠） */
+  --accent-soft: #EEEEEE;
+  --accent-grad: linear-gradient(135deg, #333333, #000000);
   --peach: #F59A4E;
   --peach-soft: #FFF0DF;
   --green: #2FA84F;
@@ -25,7 +23,7 @@
   --purple: #7A5FA0;
   --purple-deep: #5B4180;
   --purple-soft: #F0EAF8;
-  --line: #F6D3DE;          /* ピンク系の罫線 */
+  --line: #DDDDDD;          /* ピンク系の罫線 */
   --radius: 24px;
   --font: "Hiragino Maru Gothic ProN", "Hiragino Sans", "Noto Sans JP",
           "Yu Gothic UI", sans-serif;
@@ -488,3 +486,150 @@ h1, h2, h3 { line-height: 1.35; }
 .blocked-wrap { max-width: 480px; margin: 0 auto; padding: 60px 18px 28px; text-align: center; }
 .blocked-title { font-size: 1.4rem; font-weight: 900; margin: 14px 0 8px; }
 body { padding-bottom: 32px; } /* 給与アプリには下部ナビがない */
+
+/* ============================================================
+   H&Kテーマ（カッコよさ＋操作性）— 2026-11-28
+   黒基調・シャープな角・大きな数字。会社のHPと同じモノクロ。
+   ============================================================ */
+:root {
+  --radius: 14px;
+  --font: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP",
+          "Yu Gothic UI", sans-serif;
+  --red: #C8102E;
+}
+body { background: #ECECEC; }
+.app-header {
+  background: #0B0B0C; border-radius: 0 0 20px 20px;
+  box-shadow: 0 10px 28px rgba(0,0,0,.35); padding: 22px 20px 26px;
+}
+.app-header .shop-name { letter-spacing: .18em; font-weight: 700; }
+.app-header .hello { font-size: 1.55rem; letter-spacing: .02em; }
+.card {
+  border: 1px solid #D8D8D8; border-radius: var(--radius);
+  box-shadow: 0 10px 24px rgba(0,0,0,.07); padding: 20px 18px;
+}
+.card h2 { border-left: 6px solid #111; padding-left: 10px; letter-spacing: .03em; }
+/* 月送りを常に手元に（スクロールしても上に残る） */
+.cal-head {
+  position: sticky; top: 0; z-index: 10;
+  background: rgba(236,236,236,.94); backdrop-filter: blur(6px);
+  margin: -6px -16px 14px; padding: 10px 16px;
+}
+.month-title { font-size: 1.32rem; font-weight: 900; letter-spacing: .04em; }
+.btn-nav {
+  width: 52px; height: 52px; border-radius: 50%;
+  background: #111; color: #fff; font-size: 1.5rem; border: none;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 4px 12px rgba(0,0,0,.25);
+}
+/* 給与一覧：行を大きく、手取りを主役に */
+.adm-pay-row { min-height: 74px; padding: 14px 4px; }
+.adm-pay-row .pname { font-size: 1.12rem; }
+.adm-pay-row .pnet { font-size: 1.42rem; color: var(--red); letter-spacing: .01em; }
+.adm-pay-sub { font-variant-numeric: tabular-nums; }
+.pay-totals { border-top: 3px solid #111; margin-top: 10px; padding-top: 10px; }
+.pay-totals .t-row span:last-child { font-variant-numeric: tabular-nums; font-weight: 800; }
+.pay-totals .t-net { font-size: 1.12rem; }
+.pay-totals .t-net span:last-child { color: var(--red); font-size: 1.5rem; font-weight: 900; }
+/* 明細テーブル */
+.pay-table td.num { font-variant-numeric: tabular-nums; }
+.pay-table tr.total td { border-top: 2px solid #111; }
+/* ボタン：大きく押しやすく */
+.btn-primary {
+  background: #111; border-radius: 12px; min-height: 56px;
+  font-size: 1.05rem; letter-spacing: .06em;
+  box-shadow: 0 6px 16px rgba(0,0,0,.22);
+}
+.btn-share { border-radius: 12px; min-height: 52px; border: 2px solid #111; background: #111; color: #fff; }
+.btn-share.alt { background: #fff; color: #111; }
+.btn-ghost { border-radius: 12px; min-height: 48px; border: 2px solid #C9C9C9; color: #333; background: #fff; }
+/* 入力欄 */
+.field input, .field select {
+  min-height: 56px; border-radius: 10px; border: 2px solid #C9C9C9; font-size: 1.05rem;
+}
+.field input:focus, .field select:focus { border-color: #111; outline: none; }
+/* ノルマカードは白黒に寄せる */
+.quota-card { border-color: #111; background: #fff; }
+.quota-fill { background: #111; }
+.quota-fill.done { background: var(--green); }
+/* ログイン画面：黒一色で締める */
+#view-login, #view-blocked { max-width: none; padding: 0; background: #0B0B0C; color: #fff; min-height: 100dvh; }
+#view-login .login-title, #view-blocked .blocked-title { color: #fff; letter-spacing: .06em; }
+#view-login .login-sub { color: #B9B9B9; }
+#view-login .hint, #view-blocked .hint { color: #9A9A9A; }
+#view-login img, #view-blocked img { box-shadow: 0 0 0 2px #fff; background: #111; }
+#view-login .field label { color: #EDEDED; }
+#view-login .field input, #view-login .field select {
+  background: #1A1A1C; border-color: #3A3A3C; color: #fff;
+}
+#view-login .field input:focus, #view-login .field select:focus { border-color: #fff; }
+#view-login .btn-primary { background: #fff; color: #111; box-shadow: 0 6px 16px rgba(255,255,255,.15); }
+#view-login .btn-ghost, #view-blocked .btn-primary { background: transparent; border-color: #4A4A4C; color: #EDEDED; }
+#view-login .demo-badge { background: #26262A; color: #FFD34D; border: 1px solid #4A4A4C; }
+.toast { background: #111; color: #fff; border-radius: 999px; }
+.logout-row button { color: #888; }
+
+/* 過去実績の月送り */
+.hist-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+
+/* 設定・手入力フォーム */
+.form-h { font-size: 1.02rem; font-weight: 900; margin: 18px 0 8px; border-left: 6px solid #111; padding-left: 10px; }
+.chk-row { display: flex; align-items: center; gap: 10px; font-weight: 700; margin: 10px 0; }
+.chk-row input { width: 24px; height: 24px; accent-color: #111; }
+.hm-row { display: flex; align-items: center; gap: 8px; }
+.hm-row input { flex: 1; min-height: 52px; border-radius: 10px; border: 2px solid #C9C9C9; font-size: 1.05rem; padding: 0 12px; }
+
+.badge-mini { display: inline-block; font-size: .72rem; font-weight: 800; border: 1.5px solid #111; border-radius: 999px; padding: 1px 8px; vertical-align: middle; }
+
+/* 画面見出し（戻るボタン＋タイトル） */
+.view-head { display: flex; align-items: center; gap: 14px; margin: 4px 0 16px; }
+.back-btn { width: 52px; height: 52px; flex: none; border-radius: 50%; border: none; background: #111; color: #fff; font-size: 1.7rem; line-height: 1; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,.25); }
+.view-title { font-size: 1.45rem; font-weight: 900; letter-spacing: .02em; }
+/* ホームのメニュー */
+.menu-list { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; }
+.menu-item { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; background: #fff; border: 2px solid #111; border-radius: 18px; padding: 18px 16px; cursor: pointer; box-shadow: 0 6px 16px rgba(0,0,0,.08); }
+.menu-num { flex: none; width: 46px; height: 46px; border-radius: 14px; background: #111; color: #fff; font-size: 1.25rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+.menu-text { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.menu-title { font-size: 1.22rem; font-weight: 900; color: var(--ink); }
+.menu-desc { font-size: .92rem; color: var(--muted); line-height: 1.45; }
+.menu-arrow { flex: none; font-size: 1.6rem; font-weight: 700; color: var(--muted); }
+
+/* 月フォルダ */
+.sec-label { font-size: 1.05rem; font-weight: 900; color: var(--muted); margin: 20px 0 10px; }
+.folder-list { display: flex; flex-direction: column; gap: 10px; }
+.folder-row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; background: #fff; border: 2px solid #111; border-radius: 14px; padding: 15px 14px; cursor: pointer; }
+.folder-ico { font-size: 1.1rem; font-weight: 900; }
+.folder-name { font-size: 1.15rem; font-weight: 900; color: var(--ink); }
+.folder-sub { margin-left: auto; font-size: .9rem; color: var(--muted); font-weight: 700; }
+
+/* 年区切り */
+.year-label { font-size: 1rem; font-weight: 900; margin: 16px 0 8px; padding-left: 10px; border-left: 5px solid #111; }
+.year-sum { background: var(--hatch-widget-surface-muted, #f2f2f2); border-radius: 10px; padding: 10px 8px; margin: 6px 0 4px; font-weight: 700; }
+
+/* ---------- 給与明細 A案（会社らしい表形式・2026-12-16採用） ---------- */
+.slip { background: #fff; border: 1px solid #93A3B8; color: #1D2A3A; margin-bottom: 16px; overflow: hidden; }
+.slip-head { background: #1A2E4A; color: #fff; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 16px 18px; }
+.slip-title { font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif; font-size: 1.35rem; font-weight: 700; letter-spacing: .04em; }
+.slip-period { font-size: .95rem; color: #D7E0EC; white-space: nowrap; }
+.slip-body { padding: 16px 18px 18px; }
+.slip-name-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; border-bottom: 2px solid #1A2E4A; padding-bottom: 8px; }
+.slip-name { font-size: 1.25rem; font-weight: 900; }
+.slip-shop { font-size: .85rem; color: #66788E; text-align: right; }
+.slip-net { border: 1.5px solid #1A2E4A; background: #EDF1F7; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; margin: 14px 0 4px; }
+.slip-net .label { font-weight: 900; color: #1A2E4A; }
+.slip-net .sub { font-size: .8rem; color: #66788E; }
+.slip-net .amt { font-size: 1.9rem; font-weight: 900; color: #1A2E4A; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.slip-sec { background: #1A2E4A; color: #fff; font-weight: 800; letter-spacing: .35em; padding: 5px 10px; margin: 16px 0 0; font-size: .95rem; }
+.slip .pay-table { width: 100%; border-collapse: collapse; }
+.slip .pay-table td { border: 1px solid #C2CDD9; padding: 6px 10px; font-size: .95rem; border-bottom: 1px solid #C2CDD9; }
+.slip .pay-table td:first-child { width: 55%; }
+.slip .pay-table td.num { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.slip .pay-table tr.total td { background: #EDF1F7; color: #1A2E4A; font-weight: 900; border-top: 1px solid #C2CDD9; }
+.slip-si-note { border: 1px solid #C2CDD9; background: #F7F9FC; color: #1D2A3A; font-size: .9rem; line-height: 1.7; padding: 10px 12px; margin-top: 14px; }
+.slip-foot { text-align: right; color: #66788E; font-size: .85rem; margin-top: 18px; }
+@media (max-width: 480px) {
+  .slip-net .amt { font-size: 1.5rem; }
+  .slip-title { font-size: 1.12rem; }
+  .slip-body { padding: 14px 12px 16px; }
+  .slip-head { padding: 14px 12px; }
+}
